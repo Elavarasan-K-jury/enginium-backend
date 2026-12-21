@@ -33,6 +33,8 @@ const CreateRouteCardLineInput = z.object({
   routeCardId: z.string().uuid(),
   id: z.string().uuid().nullish().openapi({ example: '4c9f03b7-...' }),
   sequenceNo: z.number().int().openapi({ example: 1 }),
+  departmentId: z.string().uuid().nullish().openapi({ example: '550e8400-e29b-41d4-a716-446655440000' }),
+  roleId: z.string().uuid().nullish().openapi({ example: '550e8400-e29b-41d4-a716-446655440001' }),
   operationDetail: z.string().nullish().openapi({ example: 'CNC Turning' }),
   description: z.string().nullish().openapi({ example: 'Rough cut on billet' }),
   fixtureUsed: z.string().nullish().openapi({ example: 'VMC-3Jaw Chuck' }),

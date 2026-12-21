@@ -2513,6 +2513,7 @@ class QualityService {
     const msScope = getPlantSqlFilter('plant_id')
     const invScope = getPlantSqlFilter('plant_id')
     const prodScope = getPlantSqlFilter('plant_id')
+    const fiScope = getPlantSqlFilter('plant_id')
 
     /* 1. Resolve canonical batch keys (search may be a WO batch or a production batch) */
     const [woRows] = await sequelize.query(
@@ -2589,7 +2590,7 @@ class QualityService {
 
     /* 3. All section data in parallel */
     const ipiCond = pbIds.length ? 'OR batch_id IN (:pbIds)' : ''
-    const [mrRows, lineRows, logRows, ipiRows, msRows, invRows] = await Promise.all([
+    const [mrRows, lineRows, logRows, ipiRows, fiRows, msRows, invRows] = await Promise.all([
       q(`SELECT mr_number AS "mrNumber", component_part_no AS "componentPartNo",
             component_part_name AS "componentPartName", unit,
             quantity_required AS "quantityRequired", quantity_total AS "quantityTotal",
@@ -2620,6 +2621,11 @@ class QualityService {
          FROM inprocess_inspections
          WHERE deleted_at IS NULL${ipiScope.clause} AND (batch_number IN (:keyList) ${ipiCond})
          ORDER BY created_at`, { keyList, ...ipiScope.replacements, ...(pbIds.length ? { pbIds } : {}) }),
+      q(`SELECT work_order_batch_number AS "workOrderBatchNumber", inspected_by AS "inspectedBy",
+            status, result, date, created_at AS "createdAt"
+         FROM final_inspections
+         WHERE deleted_at IS NULL${fiScope.clause} AND work_order_batch_number IN (:keyList)
+         ORDER BY created_at DESC`, { keyList, ...fiScope.replacements }),
       q(`SELECT machine_name AS "machineName", shift, scheduled_date AS "scheduledDate"
          FROM machine_schedules WHERE deleted_at IS NULL${msScope.clause} AND work_order_batch_number IN (:keyList)
          ORDER BY scheduled_date`, { keyList, ...msScope.replacements }),
@@ -2799,8 +2805,18 @@ class QualityService {
           : lineLogs.reduce((s, l) => s + Number(l.quantityRejected || 0), 0)
         const operator = [...lineLogs].reverse().map((l) => String(l.operatorName || '').trim()).find(Boolean) || ''
         const ipiInspected = ipiRows.find((i) => norm(i.operationDetail) === norm(line.operationDetail))
+        const fiInspected = line.isFinalInspection
+          ? fiRows.find((i) => keyList.includes(i.workOrderBatchNumber))
+          : null
         const inspectedBy = [...lineLogs].reverse().map((l) => String(l.qaBy || '').trim()).find(Boolean)
-          || String(ipiInspected?.inspectedBy || '').trim() || ''
+          || String(ipiInspected?.inspectedBy || '').trim()
+          || String(fiInspected?.inspectedBy || '').trim() || ''
+        const producedQty = lineLogs.reduce((sum, l) => sum + Number(l.quantityProduced || 0), 0)
+        const targetRaw = Number(pb?.batchQuantity ?? wo?.quantity)
+        const targetQty = Number.isFinite(targetRaw) && targetRaw > 0 ? targetRaw : null
+        const qaDone = lineLogs.filter((l) => String(l.qaBy || '').trim()).length
+        const qaStatus = qaDone === 0 ? 'Pending' : qaDone === lineLogs.length ? 'Completed' : 'Partial'
+        const inspection = line.isFinalInspection ? fiInspected : ipiInspected
         processes.push({
           routeCardNo: rc.routeCardNo,
           sequenceNo: line.sequenceNo,
@@ -2815,6 +2831,12 @@ class QualityService {
           rejectedQty: rejected,
           inspectedBy: inspectedBy || '—',
           status: line.status || 'Pending',
+          targetQty,
+          producedQty,
+          progressPercent: targetQty ? Math.min(100, Math.round((producedQty / targetQty) * 1000) / 10) : null,
+          qaStatus,
+          inspectionStatus: inspection?.status || null,
+          inspectionResult: inspection?.result || null,
         })
       }
     }

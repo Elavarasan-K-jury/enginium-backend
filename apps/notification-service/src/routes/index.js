@@ -16,19 +16,25 @@ router.get('/', requireAuth, inapp.list)
 
 /* ─── Internal service-to-service dispatch ─── */
 router.post('/internal/notifications/dispatch', requireInternal, inapp.dispatch)
+router.post('/internal/events', requireInternal, ctrl.dispatchInternalEvent)
+
+/* ─── TAT reminders ─── */
+router.use('/tat', require('./tat.routes'))
 
 /* ─── Email / preferences / logs ─── */
-router.get('/smtp', ctrl.getSmtpConfig)
-router.post('/smtp', ctrl.saveSmtpConfig)
-router.post('/smtp/test', ctrl.testSmtp)
+const canManageNotifications = requirePermission('SETTINGS_NOTIFICATION_MANAGE')
 
-router.get('/preferences', ctrl.getPreferences)
-router.put('/preferences/:eventKey', ctrl.updatePreference)
+router.get('/smtp', requireAuth, canManageNotifications, ctrl.getSmtpConfig)
+router.post('/smtp', requireAuth, canManageNotifications, ctrl.saveSmtpConfig)
+router.post('/smtp/test', requireAuth, canManageNotifications, ctrl.testSmtp)
 
-router.get('/logs', ctrl.getLogs)
-router.post('/logs/:id/resend', ctrl.resendEmail)
+router.get('/preferences', requireAuth, canManageNotifications, ctrl.getPreferences)
+router.put('/preferences/:eventKey', requireAuth, canManageNotifications, ctrl.updatePreference)
 
-router.post('/test-email', ctrl.sendTestEmail)
+router.get('/logs', requireAuth, canManageNotifications, ctrl.getLogs)
+router.post('/logs/:id/resend', requireAuth, canManageNotifications, ctrl.resendEmail)
+
+router.post('/test-email', requireAuth, canManageNotifications, ctrl.sendTestEmail)
 
 /* ─── Support tickets (proxied to the Master Controller, device auth) ─── */
 router.use(require('./support.routes'))

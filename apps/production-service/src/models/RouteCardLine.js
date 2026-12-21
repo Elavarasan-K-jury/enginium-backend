@@ -9,6 +9,8 @@ RouteCardLine.init(
     id: { type: DataTypes.UUID, defaultValue: DataTypes.UUIDV4, primaryKey: true },
     plantId: { type: DataTypes.UUID, allowNull: false, field: 'plant_id' },
     routeCardId: { type: DataTypes.UUID, allowNull: false, field: 'route_card_id' },
+    departmentId: { type: DataTypes.UUID, allowNull: true, field: 'department_id' },
+    roleId: { type: DataTypes.UUID, allowNull: true, field: 'role_id' },
     sequenceNo: { type: DataTypes.INTEGER, allowNull: false, field: 'sequence_no' },
     operationDetail: { type: DataTypes.STRING(500), allowNull: true, field: 'operation_detail' },
     description: { type: DataTypes.TEXT, allowNull: true, field: 'description' },

@@ -5,7 +5,7 @@ const { Role } = require('../models')
 class RoleController {
   async getOptions(_req, res, next) {
     try {
-      const roles = await Role.findAll({ where: { isActive: true }, attributes: ['id', 'name', 'slug'], order: [['name', 'ASC']] })
+      const roles = await Role.findAll({ where: { isActive: true }, attributes: ['id', 'name', 'slug', 'departmentId'], order: [['name', 'ASC']] })
       sendSuccess(res, roles)
     } catch (error) { next(error) }
   }

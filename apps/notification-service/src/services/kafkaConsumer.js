@@ -1,53 +1,19 @@
 'use strict'
 
-const { sendNotification } = require('../services/emailService')
+const { dispatchTopic } = require('./notification.service')
+const { NOTIFICATION_TOPICS, getDefinitionByTopic } = require('../events/catalog')
 
-const EVENT_MAP = {
-  // Auth
-  'auth.user.created': 'user_created',
-  'auth.user.updated': 'user_updated',
-
-  // Sales
-  'quotation.created': 'quotation_sent',
-  'customer_order.created': 'customer_order_created',
-  'work_order.created': 'work_order_created',
-  'sale_invoice.created': 'sale_invoice_created',
-
-  // Material
-  'supplier.created': 'supplier_created',
-  'purchase_order.created': 'purchase_order_created',
-  'purchase_order.approved': 'purchase_order_approved',
-  'batch.completed': 'batch_completed',
-
-  // Engineering
-  'product.created': 'product_created',
-  'ecn.created': 'ecn_created',
-  'ecn.approved': 'ecn_approved',
-
-  // Production
-  'route_card.created': 'route_card_created',
-
-  // Maintenance
-  'planned_maintenance.created': 'planned_maintenance_created',
-
-  // Training
-  'training.assigned': 'training_assigned',
-
-  // Quality
-  'quality.ncr.created': 'ncr_created',
-  'quality.ncr.status_changed': 'ncr_created',
-  'quality.8d.created': 'eight_d_created',
-  'quality.8d.status_changed': 'eight_d_created',
-  'quality.fai.created': 'fai_submitted',
-  'quality.fai.status_changed': 'fai_submitted',
-  'quality.customer_complaint.created': 'customer_complaint_created',
-  'calibration.due': 'calibration_due',
-}
-
-const NOTIFICATION_TOPICS = Object.keys(EVENT_MAP)
+const EVENT_MAP = Object.fromEntries(
+  NOTIFICATION_TOPICS.map((topic) => [topic, getDefinitionByTopic(topic)?.eventKey])
+)
 
 async function startConsumer() {
   try {
+    if (!NOTIFICATION_TOPICS.length) {
+      console.log('[Notification] No Kafka notification topics configured; HTTP-only mode')
+      return null
+    }
+
     const { Kafka } = require('kafkajs')
     const broker = process.env.KAFKA_BROKER || 'localhost:9092'
     const clientId = process.env.KAFKA_CLIENT_ID || 'aerospace-erp'
@@ -69,11 +35,8 @@ async function startConsumer() {
       eachMessage: async ({ topic, message }) => {
         try {
           const event = JSON.parse(message.value.toString())
-          const eventKey = EVENT_MAP[topic]
-          if (!eventKey) return
-
-          console.log(`[Notification] Received ${topic}, processing as ${eventKey}`)
-          await sendNotification(eventKey, event.data || event)
+          console.log(`[Notification] Received ${topic}`)
+          await dispatchTopic(topic, event.data || event)
         } catch (err) {
           console.warn(`[Notification] Failed to process message on ${topic}:`, err.message)
         }

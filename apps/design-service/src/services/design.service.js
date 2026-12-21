@@ -1,6 +1,6 @@
 const { Op } = require('sequelize')
 const { DesignInputReport, DesignInputReportRow, DesignInputReportAction, DesignPlanReview, DesignPlanReviewRow, DesignPlanReviewAction, DesignOutputDocument, DesignOutputDocumentRow, DesignOutputDocumentAction, sequelize } = require('../models')
-const { AppError, NotFoundError, callInternalApi } = require('@aerospace/shared-utils')
+const { AppError, NotFoundError, callInternalApi, notifyInApp } = require('@aerospace/shared-utils')
 
 const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL || 'http://localhost:4001'
 const EDITABLE_STATUSES = new Set(['Draft', 'Under Review'])
@@ -41,6 +41,62 @@ const RESOURCES = {
     uniqueField: 'documentNo',
     searchFields: ['documentNo', 'documentTitle', 'documentType', 'projectName', 'productNo', 'productName', 'revision', 'status'],
   },
+}
+
+const DESIGN_NOTIFICATION_CONFIG = {
+  inputReport: {
+    prefix: 'design_input_report',
+    reviewPermission: 'DESIGN_INPUT_REPORT_REVIEW',
+    approvePermission: 'DESIGN_INPUT_REPORT_APPROVE',
+    link: '/dashboard/design-development/design-input-report',
+  },
+  planReview: {
+    prefix: 'design_plan_review',
+    reviewPermission: 'DESIGN_PLAN_REVIEW_REVIEW',
+    approvePermission: 'DESIGN_PLAN_REVIEW_APPROVE',
+    link: '/dashboard/design-development/plan-review',
+  },
+  outputDocument: {
+    prefix: 'design_output_document',
+    reviewPermission: 'DESIGN_OUTPUT_DOCUMENT_REVIEW',
+    approvePermission: 'DESIGN_OUTPUT_DOCUMENT_APPROVE',
+    link: '/dashboard/design-development/output-document-list',
+  },
+}
+
+function notifyDesignWorkflow(kind, eventAction, record, actor, displayAction = eventAction) {
+  const config = DESIGN_NOTIFICATION_CONFIG[kind]
+  const resource = RESOURCES[kind]
+  if (!config || !resource || !record) return
+
+  let target
+  if (eventAction === 'submitted') {
+    target = { permissions: [config.reviewPermission] }
+  } else if (eventAction === 'reviewed') {
+    target = { permissions: [config.approvePermission] }
+  } else {
+    target = record.preparedByUserId ? { userId: record.preparedByUserId } : null
+  }
+  if (!target) return
+
+  notifyInApp({
+    eventKey: `${config.prefix}_${eventAction}`,
+    link: config.link,
+    data: {
+      id: record.id,
+      documentType: resource.label,
+      documentNo: record[resource.uniqueField] || record.id,
+      projectName: record.projectName || null,
+      productNo: record.productNo || null,
+      productName: record.productName || null,
+      documentTitle: record.documentTitle || null,
+      actorName: actor?.name || null,
+      action: displayAction,
+      permission: target.permissions?.[0],
+      userId: target.userId,
+    },
+    target,
+  })
 }
 
 function normalize(data) {
@@ -226,7 +282,9 @@ class DesignService {
       }, { transaction })
       await this.recordAction(record, action, fromStatus, 'Under Review', actor, null, transaction)
     })
-    return this.findInputReportById(id)
+    const updated = await this.findInputReportById(id)
+    notifyDesignWorkflow('inputReport', 'submitted', updated, actor, action)
+    return updated
   }
 
   async reviewInputReport(id, user, comments) {
@@ -260,7 +318,9 @@ class DesignService {
       }, { transaction })
       await this.recordAction(record, 'reviewed', 'Under Review', 'Pending Approval', actor, comments, transaction)
     })
-    return this.findInputReportById(id)
+    const updated = await this.findInputReportById(id)
+    notifyDesignWorkflow('inputReport', 'reviewed', updated, actor)
+    return updated
   }
 
   async approveInputReport(id, user, comments) {
@@ -290,7 +350,9 @@ class DesignService {
       }, { transaction })
       await this.recordAction(record, 'approved', 'Pending Approval', 'Approved', actor, comments, transaction)
     })
-    return this.findInputReportById(id)
+    const updated = await this.findInputReportById(id)
+    notifyDesignWorkflow('inputReport', 'approved', updated, actor)
+    return updated
   }
 
   async reopenInputReport(id, user, comments) {
@@ -328,7 +390,9 @@ class DesignService {
       }, { transaction })
       await this.recordAction(record, 'reopened', fromStatus, 'Draft', actor, comments, transaction)
     })
-    return this.findInputReportById(id)
+    const updated = await this.findInputReportById(id)
+    notifyDesignWorkflow('inputReport', 'reopened', updated, actor)
+    return updated
   }
 
   async deleteInputReport(id) {
@@ -466,7 +530,9 @@ class DesignService {
       }, { transaction })
       await this.recordPlanReviewAction(record, action, fromStatus, 'Under Review', actor, null, transaction)
     })
-    return this.findPlanReviewById(id)
+    const updated = await this.findPlanReviewById(id)
+    notifyDesignWorkflow('planReview', 'submitted', updated, actor, action)
+    return updated
   }
 
   async reviewPlanReview(id, user, comments, reviewDate) {
@@ -500,7 +566,9 @@ class DesignService {
       }, { transaction })
       await this.recordPlanReviewAction(record, 'reviewed', 'Under Review', 'Pending Approval', actor, comments, transaction)
     })
-    return this.findPlanReviewById(id)
+    const updated = await this.findPlanReviewById(id)
+    notifyDesignWorkflow('planReview', 'reviewed', updated, actor)
+    return updated
   }
 
   async approvePlanReview(id, user, comments, approvedDate) {
@@ -530,7 +598,9 @@ class DesignService {
       }, { transaction })
       await this.recordPlanReviewAction(record, 'approved', 'Pending Approval', 'Approved', actor, comments, transaction)
     })
-    return this.findPlanReviewById(id)
+    const updated = await this.findPlanReviewById(id)
+    notifyDesignWorkflow('planReview', 'approved', updated, actor)
+    return updated
   }
 
   async reopenPlanReview(id, user, comments) {
@@ -567,7 +637,9 @@ class DesignService {
       }, { transaction })
       await this.recordPlanReviewAction(record, 'reopened', fromStatus, 'Draft', actor, comments, transaction)
     })
-    return this.findPlanReviewById(id)
+    const updated = await this.findPlanReviewById(id)
+    notifyDesignWorkflow('planReview', 'reopened', updated, actor)
+    return updated
   }
 
   async deletePlanReview(id) {
@@ -720,7 +792,9 @@ class DesignService {
       }, { transaction })
       await this.recordOutputAction(record, action, fromStatus, 'Under Review', actor, null, transaction)
     })
-    return this.findOutputDocumentById(id)
+    const updated = await this.findOutputDocumentById(id)
+    notifyDesignWorkflow('outputDocument', 'submitted', updated, actor, action)
+    return updated
   }
 
   async reviewOutputDocument(id, user, comments) {
@@ -755,7 +829,9 @@ class DesignService {
       }, { transaction })
       await this.recordOutputAction(record, 'reviewed', 'Under Review', 'Pending Approval', actor, comments, transaction)
     })
-    return this.findOutputDocumentById(id)
+    const updated = await this.findOutputDocumentById(id)
+    notifyDesignWorkflow('outputDocument', 'reviewed', updated, actor)
+    return updated
   }
 
   async approveOutputDocument(id, user, comments) {
@@ -785,7 +861,9 @@ class DesignService {
       }, { transaction })
       await this.recordOutputAction(record, 'approved', 'Pending Approval', 'Approved', actor, comments, transaction)
     })
-    return this.findOutputDocumentById(id)
+    const updated = await this.findOutputDocumentById(id)
+    notifyDesignWorkflow('outputDocument', 'approved', updated, actor)
+    return updated
   }
 
   async reopenOutputDocument(id, user, comments) {
@@ -824,7 +902,9 @@ class DesignService {
       }, { transaction })
       await this.recordOutputAction(record, 'reopened', fromStatus, 'Draft', actor, comments, transaction)
     })
-    return this.findOutputDocumentById(id)
+    const updated = await this.findOutputDocumentById(id)
+    notifyDesignWorkflow('outputDocument', 'reopened', updated, actor)
+    return updated
   }
 
   async deleteOutputDocument(id) {

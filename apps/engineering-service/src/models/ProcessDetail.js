@@ -11,6 +11,8 @@ ProcessDetail.init(
     productId: { type: DataTypes.STRING(100), allowNull: false, field: 'product_id' },
     productNumber: { type: DataTypes.STRING(100), allowNull: true, field: 'product_number' },
     sequenceNo: { type: DataTypes.INTEGER, allowNull: true, field: 'sequence_no' },
+    departmentId: { type: DataTypes.UUID, allowNull: true, field: 'department_id' },
+    roleId: { type: DataTypes.UUID, allowNull: true, field: 'role_id' },
     operationDetail: { type: DataTypes.TEXT, allowNull: false, field: 'operation_detail' },
     description: { type: DataTypes.TEXT, allowNull: true, field: 'description' },
     revision: { type: DataTypes.STRING(50), allowNull: true, field: 'revision' },

@@ -25,7 +25,10 @@ const authenticate = async (req, res, next) => {
     req.user = {
       id: decoded.id,
       email: decoded.email,
+      roleId: decoded.roleId || null,
       roleSlug: decoded.roleSlug || '',
+      departmentId: decoded.departmentId || null,
+      allAccess: !!decoded.allAccess,
       permissions: decoded.permissions || [],
       sid: decoded.sid,
       plantIds: Array.isArray(decoded.plantIds) ? decoded.plantIds : [],

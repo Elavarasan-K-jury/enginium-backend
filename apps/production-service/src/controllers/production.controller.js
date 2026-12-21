@@ -1,5 +1,5 @@
 const { productionService } = require('../services')
-const { sendSuccess } = require('@aerospace/shared-utils')
+const { sendSuccess, sendPaginated } = require('@aerospace/shared-utils')
 const { Batch, RouteCard, RouteCardLine, Tool, FixtureDetail } = require('../models')
 
 function meta(req) {
@@ -104,6 +104,23 @@ class ProductionController {
   async deleteRouteCardLine(req, res, next) {
     try { await productionService.deleteRouteCardLine(req.params.id, meta(req)); sendSuccess(res, null, 'Route card line deleted') }
     catch (e) { next(e) }
+  }
+
+  /* ─────────── DEPARTMENT PROCESS STEPS ─────────── */
+
+  async findDepartmentProcessSteps(req, res, next) {
+    try {
+      const result = await productionService.findDepartmentProcessSteps(req.query, req.user)
+      sendPaginated(res, result.data, {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        scope: result.scope,
+        canViewAll: result.canViewAll,
+        myDepartmentId: result.myDepartmentId,
+        myRoleId: result.myRoleId,
+      }, 'Department process steps fetched')
+    } catch (e) { next(e) }
   }
 
   /* ─────────── MACHINE SCHEDULE ─────────── */

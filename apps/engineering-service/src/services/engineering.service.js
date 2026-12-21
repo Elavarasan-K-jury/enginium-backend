@@ -774,6 +774,93 @@ class EngineeringService {
 
   /* ─────────── PROCESS DETAIL ─────────── */
 
+  async _validateProcessDetailAssignment(data, existing = null) {
+    const knownRole = existing ? existing.roleId || null : null
+    const knownDepartment = existing ? existing.departmentId || null : null
+    for (const key of ['departmentId', 'roleId']) {
+      if (Object.prototype.hasOwnProperty.call(data, key)) {
+        data[key] = data[key] ? String(data[key]).trim().toLowerCase() : null
+      }
+    }
+    const nextDepartment = Object.prototype.hasOwnProperty.call(data, 'departmentId')
+      ? data.departmentId
+      : knownDepartment
+    const nextRole = Object.prototype.hasOwnProperty.call(data, 'roleId')
+      ? data.roleId
+      : knownRole
+    const changed = !existing || nextDepartment !== knownDepartment || nextRole !== knownRole
+    if (!changed) return
+    if (!nextDepartment && !nextRole) return
+    if (!nextDepartment || !nextRole) {
+      throw new AppError(400, 'Department and role must be assigned together')
+    }
+
+    const [[role]] = await sequelize.query(
+      `SELECT r.id, r.department_id AS "departmentId", r.is_active AS "isActive", r.deleted_at AS "deletedAt"
+       FROM roles r
+       WHERE r.id = :roleId
+       LIMIT 1`,
+      { replacements: { roleId: nextRole } }
+    )
+    if (!role || role.deletedAt) throw new AppError(400, 'Selected role is invalid or has been deleted')
+    if (role.isActive === false) throw new AppError(400, 'Selected role is inactive')
+
+    const [[department]] = await sequelize.query(
+      `SELECT d.id, d.is_active AS "isActive", d.deleted_at AS "deletedAt"
+       FROM departments d
+       WHERE d.id = :departmentId
+       LIMIT 1`,
+      { replacements: { departmentId: nextDepartment } }
+    )
+    if (!department || department.deletedAt) throw new AppError(400, 'Selected department is invalid or has been deleted')
+    if (department.isActive === false) throw new AppError(400, 'Selected department is inactive')
+    if (String(role.departmentId).toLowerCase() !== nextDepartment) {
+      throw new AppError(400, 'Selected role does not belong to the selected department')
+    }
+  }
+
+  async _attachProcessDetailAssignments(input) {
+    const isArray = Array.isArray(input)
+    const rows = (isArray ? input : [input])
+      .filter(Boolean)
+      .map((row) => (row && typeof row.toJSON === 'function' ? row.toJSON() : { ...row }))
+    if (!rows.length) return isArray ? [] : input
+
+    const departmentIds = [...new Set(rows.map((row) => row.departmentId).filter(Boolean))]
+    const roleIds = [...new Set(rows.map((row) => row.roleId).filter(Boolean))]
+    const [departmentRows] = departmentIds.length
+      ? await sequelize.query(
+          `SELECT id, name, slug, is_active AS "isActive", deleted_at AS "deletedAt"
+           FROM departments
+           WHERE id IN (:departmentIds)`,
+          { replacements: { departmentIds } }
+        )
+      : [[]]
+    const [roleRows] = roleIds.length
+      ? await sequelize.query(
+          `SELECT id, name, slug, department_id AS "departmentId", is_active AS "isActive", deleted_at AS "deletedAt"
+           FROM roles
+           WHERE id IN (:roleIds)`,
+          { replacements: { roleIds } }
+        )
+      : [[]]
+    const departmentById = new Map((departmentRows || []).map((row) => [String(row.id), row]))
+    const roleById = new Map((roleRows || []).map((row) => [String(row.id), row]))
+
+    const enriched = rows.map((row) => {
+      const department = row.departmentId ? departmentById.get(String(row.departmentId)) : null
+      const role = row.roleId ? roleById.get(String(row.roleId)) : null
+      return {
+        ...row,
+        departmentName: row.departmentId ? (department?.name || 'Archived department') : null,
+        roleName: row.roleId ? (role?.name || 'Archived role') : null,
+        departmentArchived: Boolean(row.departmentId && (!department || department.deletedAt || department.isActive === false)),
+        roleArchived: Boolean(row.roleId && (!role || role.deletedAt || role.isActive === false)),
+      }
+    })
+    return isArray ? enriched : enriched[0]
+  }
+
   async findAllProcessDetails(query) {
     const { search, productId, page = 1, limit = 50 } = query
     const where = {}
@@ -790,31 +877,38 @@ class EngineeringService {
       where, offset, limit: parseInt(limit),
       order: [['createdAt', 'DESC'], ['id', 'DESC']],
     })
-    return { data: rows, total: count, page: parseInt(page), limit: parseInt(limit) }
+    return { data: await this._attachProcessDetailAssignments(rows), total: count, page: parseInt(page), limit: parseInt(limit) }
   }
 
   async createProcessDetail(data) {
-    if (data.sequenceNo == null) {
-      const maxSeq = await ProcessDetail.max('sequenceNo', { where: { productId: data.productId } })
-      data.sequenceNo = (Number(maxSeq) || 0) + 1
+    const payload = { ...data }
+    await this._validateProcessDetailAssignment(payload, null)
+    if (payload.sequenceNo == null) {
+      const maxSeq = await ProcessDetail.max('sequenceNo', { where: { productId: payload.productId } })
+      payload.sequenceNo = (Number(maxSeq) || 0) + 1
     }
-    return ProcessDetail.create(data)
+    const processDetail = await ProcessDetail.create(payload)
+    return this._attachProcessDetailAssignments(processDetail)
   }
 
   async findProcessDetailById(id) {
     const processDetail = await ProcessDetail.findByPk(id)
     if (!processDetail) throw new NotFoundError('Process Detail')
-    return processDetail
+    return this._attachProcessDetailAssignments(processDetail)
   }
 
   async updateProcessDetail(id, data) {
-    const processDetail = await this.findProcessDetailById(id)
-    await processDetail.update(data)
-    return processDetail
+    const processDetail = await ProcessDetail.findByPk(id)
+    if (!processDetail) throw new NotFoundError('Process Detail')
+    const payload = { ...data }
+    await this._validateProcessDetailAssignment(payload, processDetail)
+    await processDetail.update(payload)
+    return this._attachProcessDetailAssignments(processDetail)
   }
 
   async deleteProcessDetail(id) {
-    const processDetail = await this.findProcessDetailById(id)
+    const processDetail = await ProcessDetail.findByPk(id)
+    if (!processDetail) throw new NotFoundError('Process Detail')
     await processDetail.destroy()
     return { id }
   }

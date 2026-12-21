@@ -2574,7 +2574,7 @@ class MaterialService {
     if (supplierId) inwardWhere.supplierId = supplierId
 
     const [poRows, poStatusRows, poMonthRows, inwardRows, inwardMonthRows, lineRows, stockRows,
-      mrOpen, mrStatusRows, mrMonthRows, issueCount, rrRows, vendorCount, quarantineRows, quarantineTotal, quarantineQty] = await Promise.all([
+      mrOpen, mrStatusRows, mrMonthRows, issueCount, rrRows, vendorCount, quarantineRows, quarantineTotal, quarantineQty, poAmount] = await Promise.all([
       PurchaseOrder.count({ where: poWhere }),
       PurchaseOrder.findAll({ attributes: ['status', [sequelize.fn('COUNT', sequelize.col('id')), 'count']], where: poWhere, group: ['status'], raw: true }),
       PurchaseOrder.findAll({ attributes: [[sequelize.fn('date_trunc', 'month', sequelize.col('created_at')), 'month'], [sequelize.fn('COUNT', sequelize.col('id')), 'count']], where: poWhere, group: [sequelize.fn('date_trunc', 'month', sequelize.col('created_at'))], raw: true }),
@@ -2591,6 +2591,7 @@ class MaterialService {
       Batch.findAll({ attributes: ['status', [sequelize.fn('COUNT', sequelize.col('id')), 'count']], group: ['status'], raw: true }),
       Batch.count({ where: { status: 'open' } }),
       Batch.sum('quantity', { where: { status: 'open' } }),
+      PurchaseOrder.sum('totalPayableAmount', { where: poWhere }),
     ])
 
     const byStatus = (rows) => rows.map((r) => ({ status: r.status, count: Number(r.count) }))
@@ -2615,6 +2616,7 @@ class MaterialService {
     return {
       purchaseOrders: {
         total: poRows,
+        totalAmount: Number(poAmount) || 0,
         byStatus: byStatus(poStatusRows),
         byMonth: poMonthRows.map((r) => ({ month: r.month, count: Number(r.count) })),
       },
@@ -2631,6 +2633,8 @@ class MaterialService {
       quarantine: { total: quarantineTotal, totalQuantity: Number(quarantineQty) || 0, byStatus: byStatus(quarantineRows) },
     }
   }
+
+
 }
 
 module.exports = { MaterialService, materialService: new MaterialService() }

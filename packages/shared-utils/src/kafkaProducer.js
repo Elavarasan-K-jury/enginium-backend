@@ -55,10 +55,21 @@ async function getProducer() {
  * @param {object} event - Event payload (will be JSON-serialized)
  * @returns {boolean} true if sent, false if failed
  */
+async function httpFallback(topic, event) {
+  if (process.env.NOTIFICATION_HTTP_FALLBACK === 'false') return false
+  try {
+    const { notifyEvent } = require('./notify')
+    return await notifyEvent(topic, event)
+  } catch (err) {
+    console.warn(`[Kafka] HTTP fallback failed for topic "${topic}":`, err.message)
+    return false
+  }
+}
+
 async function emitEvent(topic, event) {
   try {
     const prod = await getProducer()
-    if (!prod) return false
+    if (!prod) return httpFallback(topic, event)
 
     await prod.send({
       topic,
@@ -67,7 +78,7 @@ async function emitEvent(topic, event) {
     return true
   } catch (err) {
     console.warn(`[Kafka] emitEvent failed for topic "${topic}":`, err.message)
-    return false
+    return httpFallback(topic, event)
   }
 }
 

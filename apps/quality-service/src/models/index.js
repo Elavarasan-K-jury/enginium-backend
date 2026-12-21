@@ -83,3 +83,5 @@ FAIMaterialProcess.belongsTo(FAIReport, { foreignKey: 'faiReportId', as: 'report
 
 FAIReport.hasMany(FAILine, { foreignKey: 'faiReportId', as: 'characteristics' })
 FAILine.belongsTo(FAIReport, { foreignKey: 'faiReportId', as: 'report' })
+
+

@@ -1,4 +1,5 @@
 const { DataTypes, Model } = require('sequelize')
+const { encryptFields } = require('@aerospace/shared-utils')
 const sequelize = require('../config/database')
 
 class EmailConfig extends Model {}
@@ -17,5 +18,7 @@ EmailConfig.init(
   },
   { sequelize, tableName: 'email_configs', paranoid: true }
 )
+
+encryptFields(EmailConfig, ['smtpPass'])
 
 module.exports = EmailConfig

@@ -208,7 +208,7 @@ class EngineeringController {
   async getProcessDetailOptions(req, res, next) {
     try {
       const rows = await ProcessDetail.findAll({
-        attributes: ['id', 'productId', 'operationDetail', 'machine', 'description'],
+        attributes: ['id', 'productId', 'operationDetail', 'machine', 'description', 'departmentId', 'roleId'],
         order: [['createdAt', 'DESC']],
       })
       sendSuccess(res, rows, 'Process detail options fetched')

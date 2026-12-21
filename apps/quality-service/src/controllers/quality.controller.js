@@ -228,7 +228,6 @@ try { const result = await qualityService.findAllQualityPlans(req.query); sendSu
     try { const result = await qualityService.createCalibrationHistory(req.params.id, req.body, meta(req)); sendSuccess(res, result, 'Calibration recorded', 201) }
     catch (e) { next(e) }
   }
-
   /* ─────────── CALIBRATION PLAN ─────────── */
 
   async findAllCalibrationPlans(req, res, next) {

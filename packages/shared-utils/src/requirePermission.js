@@ -34,7 +34,7 @@ function requirePermission(...args) {
 
       if (decoded.permissions) {
         if (decoded.permissions.includes('SYSTEM_ADMIN') || decoded.permissions.includes('ALL_ACCESS')) {
-          req.user = { id: decoded.id, email: decoded.email, roleSlug: decoded.roleSlug || '', permissions: decoded.permissions || [] }
+          req.user = { ...(req.user || {}), id: decoded.id, email: decoded.email, roleSlug: decoded.roleSlug || '', permissions: decoded.permissions || [] }
           return next()
         }
       }
@@ -49,7 +49,7 @@ function requirePermission(...args) {
             if (result.data && result.data.hasPermission) { granted = result; break }
           }
           if (granted) {
-            req.user = { id: decoded.id, email: decoded.email, roleSlug: decoded.roleSlug || '', permissions: granted.data.permissions || [] }
+            req.user = { ...(req.user || {}), id: decoded.id, email: decoded.email, roleSlug: decoded.roleSlug || '', permissions: granted.data.permissions || [] }
             return next()
           }
           return sendError(res, 'Insufficient permissions', 403)
@@ -64,7 +64,7 @@ function requirePermission(...args) {
         if (named.length && !named.some((slug) => decoded.permissions.includes(slug))) {
           return sendError(res, 'Insufficient permissions', 403)
         }
-        req.user = { id: decoded.id, email: decoded.email, roleSlug: decoded.roleSlug || '', permissions: decoded.permissions }
+        req.user = { ...(req.user || {}), id: decoded.id, email: decoded.email, roleSlug: decoded.roleSlug || '', permissions: decoded.permissions }
         return next()
       }
       return sendError(res, 'Insufficient permissions', 403)

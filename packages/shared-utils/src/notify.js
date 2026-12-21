@@ -18,7 +18,7 @@ function notificationServiceUrl() {
  * @param {string} [payload.body]
  * @param {string} [payload.link]    frontend route to open on click
  * @param {Object} [payload.data]
- * @param {Object} [payload.target]  { userIds?: string[], userId?: string, role?: string }
+ * @param {Object} [payload.target]  { userIds?: string[], userId?: string, role?: string, permissions?: string[] }
  */
 async function notifyInApp(payload) {
   try {
@@ -33,4 +33,22 @@ async function notifyInApp(payload) {
   }
 }
 
-module.exports = { notifyInApp }
+/**
+ * HTTP fallback for services that emitted an event but have no Kafka broker.
+ * The notification-service maps the topic to its high-signal catalog and
+ * ignores unknown topics.
+ */
+async function notifyEvent(topic, event) {
+  try {
+    await axios.post(`${notificationServiceUrl()}/api/internal/events`, { topic, event }, {
+      headers: getInternalApiConfig(),
+      timeout: 3000,
+    })
+    return true
+  } catch (err) {
+    console.warn('[notify] event dispatch failed:', err.message)
+    return false
+  }
+}
+
+module.exports = { notifyInApp, notifyEvent }

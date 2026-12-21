@@ -32,6 +32,403 @@ class ProductionService {
     return canonical || unit || fallback
   }
 
+  _progressDateTime(date, time) {
+    const rawDate = date
+      ? (typeof date === 'string' ? date.slice(0, 10) : new Date(date).toISOString().slice(0, 10))
+      : ''
+    const rawTime = String(time || '').trim()
+    if (!rawDate || !rawTime) return null
+    const normalizedTime = /^\d{2}:\d{2}$/.test(rawTime) ? `${rawTime}:00` : rawTime
+    const dt = new Date(`${rawDate}T${normalizedTime}`)
+    return Number.isNaN(dt.getTime()) ? null : dt.toISOString()
+  }
+
+  _progressMatch(a, b) {
+    return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()
+  }
+
+  async _attachRouteCardProgress(input) {
+    const isArray = Array.isArray(input)
+    const cards = (isArray ? input : [input])
+      .filter(Boolean)
+      .map((card) => {
+        const plain = card && typeof card.toJSON === 'function' ? card.toJSON() : { ...card }
+        plain.lines = (plain.lines || []).map((line) => (line && typeof line.toJSON === 'function' ? line.toJSON() : line))
+        return plain
+      })
+    if (!cards.length) return isArray ? [] : input
+
+    const routeCardNos = [...new Set(cards.map((c) => c.routeCardNo).filter(Boolean))]
+    const batchIds = [...new Set(cards.map((c) => c.batchId).filter(Boolean))]
+    const batchNumbers = [...new Set(cards.map((c) => c.workOrderBatchNumber).filter(Boolean))]
+
+    const batchConds = []
+    if (batchIds.length) batchConds.push({ id: { [Op.in]: batchIds } })
+    if (batchNumbers.length) batchConds.push({ batchNumber: { [Op.in]: batchNumbers } })
+
+    const ipiScope = getPlantSqlFilter('plant_id')
+    const fiScope = getPlantSqlFilter('plant_id')
+    const ipiConds = []
+    const ipiRepl = {}
+    if (routeCardNos.length) { ipiConds.push('route_card_no IN (:routeCardNos)'); ipiRepl.routeCardNos = routeCardNos }
+    if (batchNumbers.length) { ipiConds.push('batch_number IN (:batchNumbers)'); ipiRepl.batchNumbers = batchNumbers }
+
+    const [batches, logRows, scheduleRows, ipiRows, fiRows] = await Promise.all([
+      batchConds.length ? Batch.findAll({ where: { [Op.or]: batchConds } }) : [],
+      routeCardNos.length ? LogEntry.findAll({ where: { routeCardNo: { [Op.in]: routeCardNos } } }) : [],
+      batchNumbers.length ? MachineSchedule.findAll({ where: { workOrderBatchNumber: { [Op.in]: batchNumbers } } }) : [],
+      ipiConds.length
+        ? sequelize.query(
+            `SELECT route_card_no AS "routeCardNo", operation_detail AS "operationDetail",
+                    batch_number AS "batchNumber", inspected_by AS "inspectedBy", status, result,
+                    date, created_at AS "createdAt"
+             FROM inprocess_inspections
+             WHERE deleted_at IS NULL${ipiScope.clause} AND (${ipiConds.join(' OR ')})
+             ORDER BY created_at DESC`,
+            { replacements: { ...ipiRepl, ...ipiScope.replacements } }
+          ).then((r) => r[0])
+        : [],
+      batchNumbers.length
+        ? sequelize.query(
+            `SELECT work_order_batch_number AS "workOrderBatchNumber", inspected_by AS "inspectedBy",
+                    status, result, date, created_at AS "createdAt"
+             FROM final_inspections
+             WHERE deleted_at IS NULL${fiScope.clause} AND work_order_batch_number IN (:batchNumbers)
+             ORDER BY created_at DESC`,
+            { replacements: { batchNumbers, ...fiScope.replacements } }
+          ).then((r) => r[0])
+        : [],
+    ])
+
+    const batchById = new Map(batches.map((b) => [b.id, b]))
+    const batchByNumber = new Map(batches.map((b) => [b.batchNumber, b]))
+    const logs = logRows.map((l) => (l && typeof l.toJSON === 'function' ? l.toJSON() : l))
+    const schedules = scheduleRows
+      .map((s) => (s && typeof s.toJSON === 'function' ? s.toJSON() : s))
+      .filter((s) => String(s.status || '').toLowerCase() !== 'cancelled')
+    const now = new Date()
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+
+    const enriched = cards.map((card) => {
+      const cardBatchNumbers = new Set(
+        [card.workOrderBatchNumber, card.batchId ? batchById.get(card.batchId)?.batchNumber : null].filter(Boolean)
+      )
+      const batch = card.batchId
+        ? batchById.get(card.batchId) || null
+        : card.workOrderBatchNumber
+          ? batchByNumber.get(card.workOrderBatchNumber) || null
+          : null
+      const targetQtyRaw = Number(batch?.batchQuantity)
+      const targetQty = Number.isFinite(targetQtyRaw) && targetQtyRaw > 0 ? targetQtyRaw : null
+      const cardLogs = logs.filter((l) => l.routeCardNo === card.routeCardNo)
+
+      const lines = [...(card.lines || [])]
+        .sort((a, b) => Number(a.sequenceNo || 0) - Number(b.sequenceNo || 0))
+        .map((line) => {
+          const lineLogs = cardLogs.filter((l) => this._progressMatch(l.operationDetail, line.operationDetail))
+          const producedQty = lineLogs.reduce((sum, l) => sum + (Number(l.quantityProduced) || 0), 0)
+          const hasLoggedAccepted = lineLogs.some((l) => l.acceptedQty !== null && l.acceptedQty !== undefined && l.acceptedQty !== '')
+          const hasLoggedRejected = lineLogs.some((l) => l.quantityRejected !== null && l.quantityRejected !== undefined && l.quantityRejected !== '')
+          const lineAccepted = Number(line.acceptedQty)
+          const lineRejected = Number(line.rejectedQty)
+          const acceptedQty = hasLoggedAccepted
+            ? lineLogs.reduce((sum, l) => sum + (Number(l.acceptedQty) || 0), 0)
+            : (Number.isFinite(lineAccepted) ? lineAccepted : 0)
+          const rejectedQty = hasLoggedRejected
+            ? lineLogs.reduce((sum, l) => sum + (Number(l.quantityRejected) || 0), 0)
+            : (Number.isFinite(lineRejected) ? lineRejected : 0)
+          const qaDone = lineLogs.filter((l) => String(l.qaBy || '').trim()).length
+          const qaStatus = qaDone === 0 ? 'Pending' : qaDone === lineLogs.length ? 'Completed' : 'Partial'
+
+          const startTimes = lineLogs.map((l) => this._progressDateTime(l.date, l.startTime)).filter(Boolean).sort()
+          const createdTimes = lineLogs.map((l) => l.createdAt).filter(Boolean).sort()
+          const startedAt = startTimes[0] || createdTimes[0] || (line.status && line.status !== 'Pending' ? line.updatedAt || null : null)
+
+          let completedAt = null
+          if (String(line.status || '').toLowerCase() === 'completed') {
+            const endTimes = lineLogs.map((l) => this._progressDateTime(l.endDate || l.date, l.endTime)).filter(Boolean).sort()
+            const qaTimes = lineLogs.map((l) => l.qaAt).filter(Boolean).sort()
+            completedAt = endTimes[endTimes.length - 1] || qaTimes[qaTimes.length - 1] || line.updatedAt || null
+          }
+
+          const inspection = line.isFinalInspection
+            ? fiRows.find((i) => cardBatchNumbers.has(i.workOrderBatchNumber)) || null
+            : ipiRows.find((i) => (i.routeCardNo === card.routeCardNo || cardBatchNumbers.has(i.batchNumber))
+                && this._progressMatch(i.operationDetail, line.operationDetail)) || null
+
+          const lineSchedules = schedules.filter((s) => cardBatchNumbers.has(s.workOrderBatchNumber)
+            && this._progressMatch(s.operationDetail, line.operationDetail) && s.scheduledDate)
+          const scheduledDate = lineSchedules
+            .map((s) => String(s.scheduledDate).slice(0, 10))
+            .filter(Boolean)
+            .sort()
+            .pop() || null
+          const isCompleted = String(line.status || '').toLowerCase() === 'completed'
+          const taskStatus = isCompleted ? 'Complete' : scheduledDate && scheduledDate < today ? 'Delayed' : 'Pending'
+
+          return {
+            id: line.id,
+            routeCardId: line.routeCardId || card.id,
+            departmentId: line.departmentId || null,
+            roleId: line.roleId || null,
+            sequenceNo: line.sequenceNo,
+            operationDetail: line.operationDetail,
+            description: line.description || null,
+            machineAssigned: line.machineAssigned || null,
+            isFinalInspection: !!line.isFinalInspection,
+            status: line.status || 'Pending',
+            targetQty,
+            producedQty,
+            progressPercent: targetQty ? Math.min(100, Math.round((producedQty / targetQty) * 1000) / 10) : null,
+            acceptedQty,
+            rejectedQty,
+            qaStatus,
+            startedAt,
+            completedAt,
+            inspectionStatus: inspection?.status || null,
+            inspectionResult: inspection?.result || null,
+            inspectedBy: inspection?.inspectedBy || null,
+            scheduledDate,
+            taskStatus,
+          }
+        })
+
+      const percents = lines.map((l) => l.progressPercent).filter((p) => p != null)
+      const completedProcesses = lines.filter((l) => String(l.status).toLowerCase() === 'completed').length
+      const overallPercent = percents.length
+        ? Math.round((percents.reduce((s, p) => s + p, 0) / percents.length) * 10) / 10
+        : lines.length ? Math.round((completedProcesses / lines.length) * 1000) / 10 : 0
+      const currentIdx = lines.findIndex((l) => String(l.status).toLowerCase() !== 'completed')
+
+      return {
+        ...card,
+        progress: {
+          targetQty,
+          progressPercent: overallPercent,
+          completedProcesses,
+          totalProcesses: lines.length,
+          currentProcess: currentIdx >= 0 ? lines[currentIdx].operationDetail : null,
+          nextProcess: currentIdx >= 0 && lines[currentIdx + 1] ? lines[currentIdx + 1].operationDetail : null,
+          lines,
+        },
+      }
+    })
+
+    return isArray ? enriched : enriched[0]
+  }
+
+  _dateOnly(value) {
+    if (!value) return null
+    if (value instanceof Date) {
+      if (Number.isNaN(value.getTime())) return null
+      return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+    }
+    const text = String(value).trim()
+    const datePart = text.match(/^(\d{4}-\d{2}-\d{2})/)
+    if (datePart) return datePart[1]
+    const parsed = new Date(text)
+    if (Number.isNaN(parsed.getTime())) return null
+    return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`
+  }
+
+  _timeSeconds(value) {
+    const text = String(value || '').trim()
+    const match = text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/)
+    if (!match) return null
+    const hours = Number(match[1])
+    const minutes = Number(match[2])
+    const seconds = Number(match[3] || 0)
+    if (hours > 23 || minutes > 59 || seconds > 59) return null
+    return hours * 3600 + minutes * 60 + seconds
+  }
+
+  _durationHours(date, endDate, startTime, endTime) {
+    const startDay = this._dateOnly(date)
+    const startSeconds = this._timeSeconds(startTime)
+    const endSeconds = this._timeSeconds(endTime)
+    if (!startDay || startSeconds === null || endSeconds === null) return 0
+
+    const endDay = this._dateOnly(endDate) || startDay
+    const startMs = Date.parse(`${startDay}T00:00:00.000Z`) + startSeconds * 1000
+    const endMs = Date.parse(`${endDay}T00:00:00.000Z`) + endSeconds * 1000
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) return 0
+
+    let diffMs = endMs - startMs
+    if (diffMs < 0) diffMs += 24 * 60 * 60 * 1000
+    return diffMs > 0 ? diffMs / (60 * 60 * 1000) : 0
+  }
+
+  _normalizeOperation(value) {
+    return String(value || '').trim().toLowerCase()
+  }
+
+  _summarizeJobDelays({ lines = [], cards = [], batchById = new Map(), schedules = [], from, to } = {}) {
+    const today = this._dateOnly(new Date())
+    const fromDate = this._dateOnly(from)
+    const toDate = this._dateOnly(to)
+    const cutoff = toDate && toDate < today ? toDate : today
+    const cardsById = new Map(cards.map((card) => [String(card.id), card]))
+    const cardBatches = new Map()
+
+    for (const card of cards) {
+      const values = new Set()
+      const direct = String(card.workOrderBatchNumber || '').trim()
+      if (direct) values.add(direct)
+      const batch = card.batchId ? batchById.get(String(card.batchId)) : null
+      const batchNumber = String(batch?.batchNumber || '').trim()
+      if (batchNumber) values.add(batchNumber)
+      cardBatches.set(String(card.id), values)
+    }
+
+    const latestByBatchOperation = new Map()
+    for (const schedule of schedules) {
+      if (String(schedule.status || '').toLowerCase() === 'cancelled') continue
+      const batch = String(schedule.workOrderBatchNumber || '').trim()
+      const operation = this._normalizeOperation(schedule.operationDetail)
+      const scheduledDate = this._dateOnly(schedule.scheduledDate)
+      if (!batch || !operation || !scheduledDate) continue
+      const key = `${batch}\u0000${operation}`
+      const current = latestByBatchOperation.get(key)
+      if (!current || scheduledDate > current) latestByBatchOperation.set(key, scheduledDate)
+    }
+
+    const delayed = new Map()
+    let delayedOperations = 0
+
+    for (const line of lines) {
+      const card = cardsById.get(String(line.routeCardId))
+      if (!card) continue
+      const operation = this._normalizeOperation(line.operationDetail)
+      if (!operation) continue
+
+      let latestScheduledDate = null
+      for (const batch of cardBatches.get(String(card.id)) || []) {
+        const scheduledDate = latestByBatchOperation.get(`${batch}\u0000${operation}`)
+        if (scheduledDate && (!latestScheduledDate || scheduledDate > latestScheduledDate)) {
+          latestScheduledDate = scheduledDate
+        }
+      }
+
+      if (!latestScheduledDate || latestScheduledDate >= today) continue
+      if (latestScheduledDate > cutoff) continue
+      if (fromDate && latestScheduledDate < fromDate) continue
+
+      delayedOperations += 1
+      const current = delayed.get(String(card.id)) || {
+        routeCardId: card.id,
+        routeCardNo: card.routeCardNo,
+        delayedOperations: 0,
+        oldestScheduledDate: latestScheduledDate,
+      }
+      current.delayedOperations += 1
+      if (latestScheduledDate < current.oldestScheduledDate) {
+        current.oldestScheduledDate = latestScheduledDate
+      }
+      delayed.set(String(card.id), current)
+    }
+
+    const items = [...delayed.values()]
+      .sort((a, b) => a.oldestScheduledDate.localeCompare(b.oldestScheduledDate))
+      .slice(0, 5)
+
+    return { delayedCards: delayed.size, delayedOperations, items }
+  }
+
+  async _getProductionKpis({ from, to } = {}) {
+    const fromDate = this._dateOnly(from)
+    const toDate = this._dateOnly(to)
+    const logWhere = {}
+    if (fromDate || toDate) {
+      logWhere.date = {}
+      if (fromDate) logWhere.date[Op.gte] = fromDate
+      if (toDate) logWhere.date[Op.lte] = toDate
+    }
+
+    const [logs, incompleteLines] = await Promise.all([
+      LogEntry.findAll({
+        where: logWhere,
+        attributes: ['date', 'endDate', 'machine', 'startTime', 'endTime', 'quantityProduced', 'acceptedQty', 'quantityRejected'],
+        raw: true,
+      }),
+      RouteCardLine.findAll({
+        where: { status: { [Op.notIn]: ['Completed', 'completed'] } },
+        attributes: ['id', 'routeCardId', 'operationDetail', 'status'],
+      }),
+    ])
+
+    const roundHours = (value) => Math.round((value + Number.EPSILON) * 100) / 100
+    const hoursByMachine = new Map()
+    const productionByMonth = new Map()
+    const productionCount = { produced: 0, accepted: 0, rejected: 0, byMonth: [] }
+
+    for (const log of logs) {
+      const produced = Number(log.quantityProduced) || 0
+      productionCount.produced += produced
+      productionCount.accepted += Number(log.acceptedQty) || 0
+      productionCount.rejected += Number(log.quantityRejected) || 0
+
+      const month = this._dateOnly(log.date)?.slice(0, 7)
+      if (month) productionByMonth.set(month, (productionByMonth.get(month) || 0) + produced)
+
+      const hours = this._durationHours(log.date, log.endDate, log.startTime, log.endTime)
+      if (hours > 0) {
+        const machine = String(log.machine || '').trim() || 'Unassigned'
+        hoursByMachine.set(machine, (hoursByMachine.get(machine) || 0) + hours)
+      }
+    }
+
+    productionCount.byMonth = [...productionByMonth.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, quantity]) => ({ month, quantity }))
+
+    const machineRows = [...hoursByMachine.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([machine, hours]) => ({ machine, hours: roundHours(hours) }))
+
+    const machineHours = {
+      totalHours: roundHours(machineRows.reduce((sum, row) => sum + row.hours, 0)),
+      machineCount: machineRows.length,
+      byMachine: machineRows.slice(0, 10),
+    }
+
+    let jobDelays = { delayedCards: 0, delayedOperations: 0, items: [] }
+    if (incompleteLines.length) {
+      const cardIds = [...new Set(incompleteLines.map((line) => line.routeCardId).filter(Boolean))]
+      const cards = cardIds.length
+        ? await RouteCard.findAll({
+            where: { id: { [Op.in]: cardIds } },
+            attributes: ['id', 'routeCardNo', 'batchId', 'workOrderBatchNumber'],
+          })
+        : []
+      const batchIds = [...new Set(cards.map((card) => card.batchId).filter(Boolean))]
+      const batches = batchIds.length
+        ? await Batch.findAll({ where: { id: { [Op.in]: batchIds } }, attributes: ['id', 'batchNumber'] })
+        : []
+      const batchById = new Map(batches.map((batch) => [String(batch.id), batch]))
+      const batchNumbers = [...new Set(cards.flatMap((card) => [
+        card.workOrderBatchNumber,
+        card.batchId ? batchById.get(String(card.batchId))?.batchNumber : null,
+      ]).filter(Boolean))]
+      const schedules = batchNumbers.length
+        ? await MachineSchedule.findAll({
+            where: { workOrderBatchNumber: { [Op.in]: batchNumbers } },
+            attributes: ['workOrderBatchNumber', 'operationDetail', 'scheduledDate', 'status'],
+          })
+        : []
+
+      jobDelays = this._summarizeJobDelays({
+        lines: incompleteLines,
+        cards,
+        batchById,
+        schedules,
+        from: fromDate,
+        to: toDate,
+      })
+    }
+
+    return { jobDelays, machineHours, productionCount }
+  }
+
   /* ─────────── ROUTE CARD ─────────── */
 
   async findAllRouteCards(query) {
@@ -60,7 +457,8 @@ class ProductionService {
       item.lines = byCard[r.id] || []
       return item
     })
-    return { data, total: count, page: parseInt(page), limit: parseInt(limit) }
+    const enriched = await this._attachRouteCardProgress(data)
+    return { data: enriched, total: count, page: parseInt(page), limit: parseInt(limit) }
   }
 
   async createRouteCard(data) {
@@ -96,8 +494,8 @@ class ProductionService {
     const card = await RouteCard.findByPk(id)
     if (!card) throw new NotFoundError('Route Card')
     const item = card.toJSON()
-    item.lines = await RouteCardLine.findAll({ where: { routeCardId: id }, order: [['sequenceNo', 'ASC']] })
-    return item
+    item.lines = (await RouteCardLine.findAll({ where: { routeCardId: id }, order: [['sequenceNo', 'ASC']] })).map((l) => l.toJSON())
+    return this._attachRouteCardProgress(item)
   }
 
   async updateRouteCard(id, data) {
@@ -215,6 +613,218 @@ class ProductionService {
     const line = await this.findRouteCardLineById(id)
     await line.destroy()
     return { id }
+  }
+
+  /* ─────────── DEPARTMENT PROCESS STEPS ─────────── */
+
+  _isUuid(value) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || '').trim())
+  }
+
+  async _attachDepartmentProcessStepNames(rows) {
+    if (!rows.length) return rows
+    const departmentIds = [...new Set(rows.map((row) => row.departmentId).filter(Boolean).map(String))]
+    const roleIds = [...new Set(rows.map((row) => row.roleId).filter(Boolean).map(String))]
+    const [departmentRows] = departmentIds.length
+      ? await sequelize.query(
+          `SELECT id, name, slug, is_active AS "isActive", deleted_at AS "deletedAt"
+           FROM departments
+           WHERE id IN (:departmentIds)`,
+          { replacements: { departmentIds } }
+        )
+      : [[]]
+    const [roleRows] = roleIds.length
+      ? await sequelize.query(
+          `SELECT id, name, slug, department_id AS "departmentId", is_active AS "isActive", deleted_at AS "deletedAt"
+           FROM roles
+           WHERE id IN (:roleIds)`,
+          { replacements: { roleIds } }
+        )
+      : [[]]
+    const departmentById = new Map((departmentRows || []).map((row) => [String(row.id), row]))
+    const roleById = new Map((roleRows || []).map((row) => [String(row.id), row]))
+    return rows.map((row) => {
+      const department = row.departmentId ? departmentById.get(String(row.departmentId)) : null
+      const role = row.roleId ? roleById.get(String(row.roleId)) : null
+      return {
+        ...row,
+        departmentName: row.departmentId ? (department?.name || 'Archived department') : null,
+        roleName: row.roleId ? (role?.name || 'Archived role') : null,
+        departmentArchived: Boolean(row.departmentId && (!department || department.deletedAt || department.isActive === false)),
+        roleArchived: Boolean(row.roleId && (!role || role.deletedAt || role.isActive === false)),
+      }
+    })
+  }
+
+  async findDepartmentProcessSteps(query, user) {
+    const page = Math.max(1, parseInt(query.page, 10) || 1)
+    const limit = Math.min(200, Math.max(1, parseInt(query.limit, 10) || 50))
+    const perms = Array.isArray(user?.permissions) ? user.permissions : []
+    const viewAll = !!user?.allAccess || perms.includes('ALL_ACCESS') || perms.includes('SYSTEM_ADMIN') || perms.includes('PRODUCTION_DEPARTMENT_PROCESS_STEPS_VIEW_ALL')
+    const requestedScope = String(query.scope || '').trim().toLowerCase()
+    const scope = viewAll ? 'all' : (requestedScope === 'my_department' ? 'my_department' : 'my_role')
+    const requestedDepartment = String(query.departmentId || '').trim()
+    const requestedRole = String(query.roleId || '').trim()
+    const assignment = String(query.assignment || '').trim().toLowerCase()
+    const statusFilter = String(query.status || '').trim().toLowerCase()
+    const search = String(query.search || '').trim().toLowerCase()
+    const dateFrom = this._dateOnly(query.dateFrom)
+    const dateTo = this._dateOnly(query.dateTo)
+
+    const emptyResult = () => ({
+      data: [],
+      total: 0,
+      page,
+      limit,
+      scope,
+      canViewAll: viewAll,
+      myDepartmentId: user?.departmentId || null,
+      myRoleId: user?.roleId || null,
+    })
+
+    const andConds = []
+    if (viewAll) {
+      if (requestedDepartment) {
+        if (!this._isUuid(requestedDepartment)) throw new AppError(400, 'Invalid departmentId')
+        andConds.push({ departmentId: requestedDepartment.toLowerCase() })
+      }
+      if (requestedRole) {
+        if (!this._isUuid(requestedRole)) throw new AppError(400, 'Invalid roleId')
+        andConds.push({ roleId: requestedRole.toLowerCase() })
+      }
+      if (assignment === 'unassigned') {
+        andConds.push({ departmentId: { [Op.is]: null } }, { roleId: { [Op.is]: null } })
+      } else if (assignment === 'assigned') {
+        andConds.push({ departmentId: { [Op.ne]: null } }, { roleId: { [Op.ne]: null } })
+      }
+    } else {
+      if (!user?.departmentId) return emptyResult()
+      andConds.push({ departmentId: user.departmentId })
+      if (scope === 'my_department') {
+        andConds.push({ roleId: { [Op.ne]: null } })
+        if (requestedRole) {
+          if (!this._isUuid(requestedRole)) throw new AppError(400, 'Invalid roleId')
+          andConds.push({ roleId: requestedRole.toLowerCase() })
+        }
+      } else {
+        if (!user?.roleId) return emptyResult()
+        andConds.push({ roleId: user.roleId })
+      }
+    }
+
+    if (dateFrom || dateTo) {
+      const cardScope = getPlantSqlFilter('plant_id')
+      const dateConds = []
+      const dateRepl = { ...cardScope.replacements }
+      if (dateFrom) { dateConds.push('COALESCE(date_created, created_at::date) >= :dateFrom::date'); dateRepl.dateFrom = dateFrom }
+      if (dateTo) { dateConds.push('COALESCE(date_created, created_at::date) <= :dateTo::date'); dateRepl.dateTo = dateTo }
+      const [cardRows] = await sequelize.query(
+        `SELECT id FROM route_cards
+         WHERE deleted_at IS NULL${cardScope.clause} AND (${dateConds.join(' AND ')})`,
+        { replacements: dateRepl }
+      )
+      const matchingCardIds = cardRows.map((r) => r.id)
+      if (!matchingCardIds.length) return emptyResult()
+      andConds.push({ routeCardId: { [Op.in]: matchingCardIds } })
+    }
+
+    const lineWhere = andConds.length ? { [Op.and]: andConds } : {}
+    const lineModels = await RouteCardLine.findAll({
+      where: lineWhere,
+      order: [['sequenceNo', 'ASC']],
+    })
+    if (!lineModels.length) return emptyResult()
+
+    const cardIds = [...new Set(lineModels.map((line) => line.routeCardId))]
+    const cardModels = await RouteCard.findAll({ where: { id: { [Op.in]: cardIds } } })
+    const linesByCard = new Map()
+    for (const model of lineModels) {
+      const line = model.toJSON ? model.toJSON() : { ...model }
+      if (!linesByCard.has(line.routeCardId)) linesByCard.set(line.routeCardId, [])
+      linesByCard.get(line.routeCardId).push(line)
+    }
+    const cardPayloads = cardModels.map((model) => {
+      const card = model.toJSON ? model.toJSON() : { ...model }
+      card.lines = linesByCard.get(card.id) || []
+      return card
+    }).filter((card) => card.lines.length > 0)
+    if (!cardPayloads.length) return emptyResult()
+
+    const cardsWithProgress = await this._attachRouteCardProgress(cardPayloads)
+    let rows = cardsWithProgress.flatMap((card) => (card.progress?.lines || []).map((line) => ({
+      ...line,
+      routeCardNo: card.routeCardNo,
+      workOrderId: card.workOrderId,
+      batchId: card.batchId,
+      productId: card.productId,
+      workOrderBatchNumber: card.workOrderBatchNumber,
+      partNumberName: card.partNumberName,
+      unit: card.unit,
+      revision: card.revision,
+      routeCardDate: this._dateOnly(card.dateCreated) || this._dateOnly(card.createdAt),
+      routeCardStatus: card.status,
+      routeCardCreatedAt: card.createdAt,
+    })))
+
+    rows = await this._attachDepartmentProcessStepNames(rows)
+
+    if (dateFrom || dateTo) {
+      rows = rows.filter((row) => {
+        const rowDate = row.routeCardDate
+        if (!rowDate) return false
+        if (dateFrom && rowDate < dateFrom) return false
+        if (dateTo && rowDate > dateTo) return false
+        return true
+      })
+    }
+
+    if (statusFilter) {
+      const accepted = new Set([statusFilter])
+      if (statusFilter === 'complete' || statusFilter === 'completed') {
+        accepted.add('complete')
+        accepted.add('completed')
+      }
+      rows = rows.filter((row) => [
+        row.status,
+        row.taskStatus,
+      ].some((value) => accepted.has(String(value || '').toLowerCase())))
+    }
+
+    if (search) {
+      rows = rows.filter((row) => [
+        row.routeCardNo,
+        row.workOrderId,
+        row.workOrderBatchNumber,
+        row.partNumberName,
+        row.operationDetail,
+        row.description,
+        row.machineAssigned,
+        row.departmentName,
+        row.roleName,
+      ].some((value) => String(value || '').toLowerCase().includes(search)))
+    }
+
+    rows.sort((a, b) => {
+      const timeA = new Date(a.routeCardCreatedAt || 0).getTime() || 0
+      const timeB = new Date(b.routeCardCreatedAt || 0).getTime() || 0
+      if (timeB !== timeA) return timeB - timeA
+      const cardCompare = String(a.routeCardNo || '').localeCompare(String(b.routeCardNo || ''))
+      if (cardCompare !== 0) return cardCompare
+      return Number(a.sequenceNo || 0) - Number(b.sequenceNo || 0)
+    })
+
+    const total = rows.length
+    const offset = (page - 1) * limit
+    return {
+      data: rows.slice(offset, offset + limit),
+      total,
+      page,
+      limit,
+      scope,
+      canViewAll: viewAll,
+      myDepartmentId: user?.departmentId || null,
+      myRoleId: user?.roleId || null,
+    }
   }
 
   /* ─────────── COMPLETION VALIDATION ─────────── */
@@ -612,6 +1222,11 @@ class ProductionService {
       throw new AppError(400, 'Rejection reason is required when quantity is rejected')
     }
     await entry.update(data)
+    await Promise.all([
+      cacheInvalidatePattern('production:log-entries'),
+      cacheInvalidatePattern('production:route-cards'),
+      cacheInvalidatePattern('production:route-card-lines'),
+    ])
     return entry
   }
 
@@ -849,7 +1464,7 @@ class ProductionService {
       [sequelize.fn('COUNT', sequelize.col('id')), 'count'],
     ]
 
-    const [rcTotal, rcStatus, rcMonth, msTotal, msStatus, logTotal, logMonth] = await Promise.all([
+    const [rcTotal, rcStatus, rcMonth, msTotal, msStatus, logTotal, logMonth, kpis] = await Promise.all([
       RouteCard.count({ where: dateWhere }),
       RouteCard.findAll({ attributes: ['status', [sequelize.fn('COUNT', sequelize.col('id')), 'count']], where: dateWhere, group: ['status'], raw: true }),
       RouteCard.findAll({ attributes: monthGroup('date_created'), where: dateWhere, group: [sequelize.fn('date_trunc', 'month', sequelize.col('date_created'))], raw: true }),
@@ -857,6 +1472,7 @@ class ProductionService {
       MachineSchedule.findAll({ attributes: ['status', [sequelize.fn('COUNT', sequelize.col('id')), 'count']], where: dateWhere, group: ['status'], raw: true }),
       LogEntry.count({ where: dateWhere }),
       LogEntry.findAll({ attributes: monthGroup('date'), where: dateWhere, group: [sequelize.fn('date_trunc', 'month', sequelize.col('date'))], raw: true }),
+      this._getProductionKpis({ from, to }),
     ])
 
     const byStatus = (rows) => rows.map((r) => ({ status: r.status, count: Number(r.count) }))
@@ -865,6 +1481,7 @@ class ProductionService {
       routeCards: { total: rcTotal, byStatus: byStatus(rcStatus), byMonth: rcMonth },
       machineSchedules: { total: msTotal, byStatus: byStatus(msStatus) },
       logEntries: { total: logTotal, byMonth: logMonth },
+      kpis,
     }
   }
 }

@@ -288,6 +288,7 @@ class ShortageService {
       link: SHORTAGE_LINK,
       data: { shortageId: row.id, partNumber },
       target: { role: FLOOR_ROLE },
+      channels: ['in_app'],
     })
   }
 
