@@ -44,6 +44,10 @@ function balloonSortValue(value) {
 
 function sortQualityPlanLines(lines) {
   return [...(lines || [])].sort((a, b) => {
+    const balloon = balloonSortValue(a.balloonNo) - balloonSortValue(b.balloonNo)
+    if (balloon) return balloon
+    const balloonText = String(a.balloonNo || '').localeCompare(String(b.balloonNo || ''))
+    if (balloonText) return balloonText
     const sequence = (a.sequenceNo ?? 0) - (b.sequenceNo ?? 0)
     if (sequence) return sequence
     const created = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
@@ -361,12 +365,9 @@ class QualityService {
   async findQualityPlanById(id) {
     const plan = await QualityPlan.findByPk(id)
     if (!plan) throw new NotFoundError('Quality Plan')
-    const lines = await QualityPlanLine.findAll({
-      where: { qualityPlanId: id },
-      order: [['sequenceNo', 'ASC'], ['createdAt', 'ASC'], ['id', 'ASC']],
-    })
+    const lines = await QualityPlanLine.findAll({ where: { qualityPlanId: id } })
     const json = plan.toJSON()
-    return { ...json, lines, lineCount: lines.length }
+    return { ...json, lines: sortQualityPlanLines(lines), lineCount: lines.length }
   }
 
   async updateQualityPlan(id, data) {
