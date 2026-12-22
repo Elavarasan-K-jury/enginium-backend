@@ -422,6 +422,21 @@ try { const result = await qualityService.findAllQualityPlans(req.query); sendSu
     catch (e) { next(e) }
   }
 
+  /* ─────────── INSPECTION MOVEMENT ─────────── */
+
+  async searchInspectionSerials(req, res, next) {
+    try { const serials = await qualityService.searchInspectionSerials(req.query.search); sendSuccess(res, serials, 'Serial suggestions fetched') }
+    catch (e) { next(e) }
+  }
+  async getSerialInspectionMovement(req, res, next) {
+    try { const result = await qualityService.getSerialInspectionMovement(req.params.serialNumber); sendSuccess(res, result, 'Serial inspection movement fetched') }
+    catch (e) { next(e) }
+  }
+  async getInspectionMovementBoard(req, res, next) {
+    try { const result = await qualityService.getInspectionMovementBoard(req.query); sendSuccess(res, result, 'Inspection movement board fetched') }
+    catch (e) { next(e) }
+  }
+
   /* ─────────── TRACEABILITY ─────────── */
 
   async getBatchTraceability(req, res, next) {

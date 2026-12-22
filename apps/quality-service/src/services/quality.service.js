@@ -2471,6 +2471,214 @@ class QualityService {
     return record
   }
 
+  /* ─────────── INSPECTION MOVEMENT (read-only) ─────────── */
+
+  async searchInspectionSerials(search) {
+    const term = String(search || '').trim()
+    if (!term) return []
+    const scope = getPlantSqlFilter('plant_id')
+    const [rows] = await sequelize.query(
+      `SELECT DISTINCT serial_number AS "serialNumber"
+       FROM inspection_readings
+       WHERE deleted_at IS NULL${scope.clause} AND serial_number ILIKE :like
+       ORDER BY serial_number ASC LIMIT 15`,
+      { replacements: { like: `%${term}%`, ...scope.replacements } }
+    )
+    return rows.map((r) => r.serialNumber)
+  }
+
+  async getSerialInspectionMovement(serial) {
+    const s = String(serial || '').trim()
+    if (!s) throw new ValidationError('Serial number is required')
+
+    const scope = getPlantSqlFilter('plant_id')
+    const [readings] = await sequelize.query(
+      `SELECT inspection_no AS "inspectionNo", inspection_type AS "inspectionType",
+              quality_plan_line_id AS "qualityPlanLineId", actual_value AS "actualValue",
+              result AS "result", remarks AS "remarks", created_at AS "createdAt"
+       FROM inspection_readings
+       WHERE deleted_at IS NULL${scope.clause} AND serial_number = :serial
+       ORDER BY created_at ASC`,
+      { replacements: { serial: s, ...scope.replacements } }
+    )
+    if (!readings.length) throw new NotFoundError('Serial number')
+
+    const lineIds = [...new Set(readings.map((r) => r.qualityPlanLineId).filter(Boolean))]
+    const lineRows = lineIds.length
+      ? await QualityPlanLine.findAll({ where: { id: { [Op.in]: lineIds } }, attributes: ['id', 'balloonNo', 'characteristic', 'zone', 'dimnDesc'] })
+      : []
+    const lineMap = new Map(lineRows.map((l) => [l.id, l]))
+
+    const groups = new Map()
+    for (const r of readings) {
+      const key = `${r.inspectionType}::${r.inspectionNo}`
+      if (!groups.has(key)) groups.set(key, { type: r.inspectionType, inspectionNo: r.inspectionNo, readings: [] })
+      const line = lineMap.get(r.qualityPlanLineId)
+      groups.get(key).readings.push({
+        balloonNo: line?.balloonNo || null,
+        characteristic: line?.characteristic || null,
+        zone: line?.zone || null,
+        dimnDesc: line?.dimnDesc || null,
+        actualValue: r.actualValue,
+        result: r.result,
+        remarks: r.remarks,
+      })
+    }
+
+    const byType = { Incoming: [], 'In-process': [], Final: [] }
+    for (const g of groups.values()) if (byType[g.type]) byType[g.type].push(g)
+
+    const incomingNos = [...new Set(byType.Incoming.map((g) => g.inspectionNo))]
+    const inprocessNos = [...new Set(byType['In-process'].map((g) => g.inspectionNo))]
+    const finalNos = [...new Set(byType.Final.map((g) => g.inspectionNo))]
+
+    const [incomingHeaders, inprocessHeaders, finalHeaders] = await Promise.all([
+      incomingNos.length ? IncomingInspection.findAll({ where: { inspectionNo: { [Op.in]: incomingNos } } }) : Promise.resolve([]),
+      inprocessNos.length ? InprocessInspection.findAll({ where: { inspectionNo: { [Op.in]: inprocessNos } } }) : Promise.resolve([]),
+      finalNos.length ? FinalInspection.findAll({ where: { inspectionNo: { [Op.in]: finalNos } } }) : Promise.resolve([]),
+    ])
+    const headerMap = {
+      Incoming: new Map(incomingHeaders.map((h) => [h.inspectionNo, h])),
+      'In-process': new Map(inprocessHeaders.map((h) => [h.inspectionNo, h])),
+      Final: new Map(finalHeaders.map((h) => [h.inspectionNo, h])),
+    }
+
+    const buildStage = (g, header) => ({
+      type: g.type,
+      inspectionNo: g.inspectionNo,
+      date: header?.date || null,
+      result: header?.result || null,
+      status: header?.status || null,
+      inspectedBy: header?.inspectedBy || null,
+      partNumber: header?.partNumber || null,
+      supplierName: header?.supplierName || null,
+      routeCardNo: header?.routeCardNo || null,
+      operationDetail: header?.operationDetail || null,
+      batchNumber: header?.batchNumber || header?.workOrderBatchNumber || null,
+      qpRef: header?.qpRef || null,
+      readings: g.readings,
+    })
+
+    const stages = []
+    const reached = []
+    for (const type of ['Incoming', 'In-process', 'Final']) {
+      const groupsForType = byType[type] || []
+      for (const g of groupsForType) stages.push(buildStage(g, headerMap[type].get(g.inspectionNo)))
+      if (groupsForType.length) reached.push(type)
+    }
+
+    let currentStage = 'Incoming Inspection'
+    if (reached.includes('Final')) {
+      const finalCompleted = stages.some((st) => st.type === 'Final' && st.status === 'Completed')
+      currentStage = finalCompleted ? 'Completed' : 'Final Inspection'
+    } else if (reached.includes('In-process')) {
+      currentStage = 'In-process Inspection'
+    }
+
+    let overallResult = null
+    for (let i = stages.length - 1; i >= 0; i--) {
+      if (stages[i].result) { overallResult = stages[i].result; break }
+    }
+
+    return { serialNumber: s, currentStage, overallResult, stages }
+  }
+
+  async getInspectionMovementBoard(query = {}) {
+    const page = Math.max(parseInt(query.page, 10) || 1, 1)
+    const limit = Math.min(parseInt(query.limit, 10) || 50, 200)
+    const offset = (page - 1) * limit
+    const search = String(query.search || '').trim()
+    const stage = String(query.stage || '').trim()
+    const partNumber = String(query.partNumber || '').trim()
+
+    const scope = getPlantSqlFilter('plant_id')
+    const conds = ['deleted_at IS NULL']
+    const repl = { limit, offset }
+    if (search) { conds.push('serial_number ILIKE :search'); repl.search = `%${search}%` }
+    if (query.from) { conds.push('created_at >= :from'); repl.from = query.from }
+    if (query.to) { conds.push('created_at <= :to'); repl.to = query.to }
+    const whereClause = conds.length ? `WHERE ${conds.join(' AND ')}` : ''
+
+    const [countRows] = await sequelize.query(
+      `SELECT COUNT(DISTINCT serial_number)::int AS total FROM inspection_readings ${whereClause}${scope.clause}`,
+      { replacements: { ...repl, ...scope.replacements } }
+    )
+    const total = countRows[0]?.total || 0
+
+    const [rows] = await sequelize.query(
+      `SELECT serial_number AS "serialNumber",
+              MAX(CASE WHEN inspection_type = 'Final' THEN 1 ELSE 0 END) AS "hasFinal",
+              MAX(CASE WHEN inspection_type = 'In-process' THEN 1 ELSE 0 END) AS "hasInprocess",
+              MAX(CASE WHEN inspection_type = 'Incoming' THEN 1 ELSE 0 END) AS "hasIncoming",
+              MAX(created_at) AS "lastUpdated"
+       FROM inspection_readings
+       ${whereClause}${scope.clause}
+       GROUP BY serial_number
+       ORDER BY MAX(created_at) DESC
+       LIMIT :limit OFFSET :offset`,
+      { replacements: { ...repl, ...scope.replacements } }
+    )
+    if (!rows.length) return { data: [], total, page, limit }
+
+    const serials = rows.map((r) => r.serialNumber)
+    const serialParams = serials.map((_, i) => `:s${i}`).join(', ')
+    const serialRepl = {}
+    serials.forEach((s, i) => { serialRepl[`s${i}`] = s })
+
+    const scope2 = getPlantSqlFilter('ir.plant_id')
+    const [details] = await sequelize.query(
+      `SELECT ir.serial_number AS "serialNumber", ir.inspection_type AS "inspectionType",
+              ir.inspection_no AS "inspectionNo", ir.result AS "result", ir.created_at AS "createdAt",
+              COALESCE(inc.part_number, ip.part_number, fi.part_number) AS "partNumber",
+              COALESCE(ip.batch_number, fi.work_order_batch_number) AS "batchNumber",
+              ip.route_card_no AS "routeCardNo",
+              fi.status AS "finalStatus"
+       FROM inspection_readings ir
+       LEFT JOIN incoming_inspections inc ON inc.inspection_no = ir.inspection_no AND ir.inspection_type = 'Incoming'
+       LEFT JOIN inprocess_inspections ip ON ip.inspection_no = ir.inspection_no AND ir.inspection_type = 'In-process'
+       LEFT JOIN final_inspections fi ON fi.inspection_no = ir.inspection_no AND ir.inspection_type = 'Final'
+       WHERE ir.deleted_at IS NULL${scope2.clause} AND ir.serial_number IN (${serialParams})
+       ORDER BY ir.created_at DESC`,
+      { replacements: { ...serialRepl, ...scope2.replacements } }
+    )
+
+    const bySerial = new Map()
+    for (const d of details) {
+      if (!bySerial.has(d.serialNumber)) bySerial.set(d.serialNumber, [])
+      bySerial.get(d.serialNumber).push(d)
+    }
+
+    const stageLabel = (hasFinal, hasInprocess, finalCompleted) => {
+      if (hasFinal) return finalCompleted ? 'Completed' : 'Final Inspection'
+      if (hasInprocess) return 'In-process Inspection'
+      return 'Incoming Inspection'
+    }
+
+    const data = rows.map((r) => {
+      const ds = bySerial.get(r.serialNumber) || []
+      const latestFinal = ds.find((d) => d.inspectionType === 'Final')
+      const finalCompleted = latestFinal?.finalStatus === 'Completed'
+      const partNo = ds.map((d) => d.partNumber).find(Boolean) || null
+      const batchNo = ds.map((d) => d.batchNumber || d.routeCardNo).find(Boolean) || null
+      const lastResult = ds.find((d) => d.result)?.result || null
+      return {
+        serialNumber: r.serialNumber,
+        currentStage: stageLabel(!!r.hasFinal, !!r.hasInprocess, finalCompleted),
+        partNumber: partNo,
+        batchNumber: batchNo,
+        lastResult,
+        lastUpdated: r.lastUpdated,
+        readingCount: ds.length || null,
+      }
+    })
+
+    let filtered = data
+    if (stage) filtered = filtered.filter((d) => d.currentStage === stage)
+    if (partNumber) filtered = filtered.filter((d) => (d.partNumber || '').toLowerCase().includes(partNumber.toLowerCase()))
+
+    return { data: filtered, total, page, limit }
+  }
+
   /* ─────────── TRACEABILITY (read-only) ─────────── */
 
   async searchTraceabilityBatches(search) {
