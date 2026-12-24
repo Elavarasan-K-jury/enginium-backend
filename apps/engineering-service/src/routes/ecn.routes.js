@@ -1,7 +1,7 @@
 const { Router } = require('express')
 const { engineeringController } = require('../controllers')
 const { authenticate, requirePermission, validateZod } = require('../middleware')
-const { CreateEngineeringChangeNoteInput, UpdateEngineeringChangeNoteInput, UpdateActionStatusInput } = require('../schemas')
+const { CreateEngineeringChangeNoteInput, UpdateEngineeringChangeNoteInput, UpdateActionStatusInput, ApproveEngineeringChangeNoteInput, RejectEngineeringChangeNoteInput } = require('../schemas')
 const { cacheMiddleware, invalidateCache, sendError } = require('@aerospace/shared-utils')
 const { EngineeringChangeAction } = require('../models')
 
@@ -23,7 +23,9 @@ router.get('/', requireEcnView, cacheMiddleware('engineering:ecns', 60), enginee
 router.post('/', requirePermission('ENGINEERING_ECN_CREATE'), validateZod(CreateEngineeringChangeNoteInput), invalidateCache('engineering:ecns'), engineeringController.createEngineeringChangeNote)
 router.get('/:id', requireEcnView, cacheMiddleware('engineering:ecns', 120), engineeringController.findEngineeringChangeNoteById)
 router.put('/:id', requirePermission('ENGINEERING_ECN_EDIT'), validateZod(UpdateEngineeringChangeNoteInput), invalidateCache('engineering:ecns'), engineeringController.updateEngineeringChangeNote)
-router.post('/:id/approve', requirePermission('ECN_APPROVE'), invalidateCache('engineering:ecns'), engineeringController.approveEngineeringChangeNote)
+router.post('/:id/submit', requirePermission('ENGINEERING_ECN_EDIT'), invalidateCache('engineering:ecns'), engineeringController.submitEngineeringChangeNote)
+router.post('/:id/approve', requirePermission('ECN_APPROVE'), validateZod(ApproveEngineeringChangeNoteInput), invalidateCache('engineering:ecns'), engineeringController.approveEngineeringChangeNote)
+router.post('/:id/reject', requirePermission('ECN_APPROVE'), validateZod(RejectEngineeringChangeNoteInput), invalidateCache('engineering:ecns'), engineeringController.rejectEngineeringChangeNote)
 router.put('/:id/actions/:actionId/status', validateZod(UpdateActionStatusInput), invalidateCache('engineering:ecns'), engineeringController.updateEngineeringChangeActionStatus)
 router.delete('/:id', requirePermission('ENGINEERING_ECN_DELETE'), invalidateCache('engineering:ecns'), engineeringController.deleteEngineeringChangeNote)
 

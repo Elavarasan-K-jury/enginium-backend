@@ -13,6 +13,8 @@ Part.init(
     revision: { type: DataTypes.STRING(50), allowNull: true, field: 'revision' },
     drawingNo: { type: DataTypes.STRING(100), allowNull: true, field: 'drawing_no' },
     drawingRevision: { type: DataTypes.STRING(50), allowNull: true, field: 'drawing_revision' },
+    drawingFileUrl: { type: DataTypes.STRING(500), allowNull: true, field: 'drawing_file_url' },
+    drawingFileName: { type: DataTypes.STRING(200), allowNull: true, field: 'drawing_file_name' },
     make: { type: DataTypes.JSON, allowNull: true, field: 'make' },
     manufacturingNo: { type: DataTypes.JSON, allowNull: true, field: 'manufacturing_no' },
     unit: { type: DataTypes.STRING(50), allowNull: false },

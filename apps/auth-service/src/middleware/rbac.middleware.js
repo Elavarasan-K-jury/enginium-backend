@@ -59,4 +59,21 @@ const requireRole = (...roleSlugs) => {
   }
 }
 
-module.exports = { requirePermission, requireRole }
+const requireAnyPermission = (...args) => {
+  const slugs = Array.isArray(args[0]) ? args[0] : args.filter(Boolean)
+  return (req, res, next) => {
+    if (!req.user) {
+      return sendError(res, 'Authentication required', 401)
+    }
+    if (req.user.permissions.includes('SYSTEM_ADMIN') || req.user.permissions.includes('ALL_ACCESS')) {
+      return next()
+    }
+    const granted = slugs.some((slug) => (
+      req.user.permissions.includes(slug) && hasActionAccess(req.user.userActions, slug, 'view')
+    ))
+    if (!granted) return sendError(res, 'Insufficient permissions', 403)
+    next()
+  }
+}
+
+module.exports = { requirePermission, requireAnyPermission, requireRole }

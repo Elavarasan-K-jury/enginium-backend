@@ -1,3 +1,4 @@
 const { EngineeringService, engineeringService } = require('./engineering.service')
+const { DrawingService, drawingService } = require('./drawing.service')
 
-module.exports = { engineeringService }
+module.exports = { engineeringService, drawingService }

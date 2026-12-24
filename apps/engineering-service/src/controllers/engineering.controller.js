@@ -172,8 +172,20 @@ class EngineeringController {
   }
   async approveEngineeringChangeNote(req, res, next) {
     try {
-      const result = await engineeringService.approveEngineeringChangeNote(req.params.id, req.user)
+      const result = await engineeringService.approveEngineeringChangeNote(req.params.id, req.user, req.body || {})
       sendSuccess(res, result, 'ECN approved')
+    } catch (e) { next(e) }
+  }
+  async submitEngineeringChangeNote(req, res, next) {
+    try {
+      const result = await engineeringService.submitEngineeringChangeNote(req.params.id, req.user)
+      sendSuccess(res, result, 'ECN submitted for approval')
+    } catch (e) { next(e) }
+  }
+  async rejectEngineeringChangeNote(req, res, next) {
+    try {
+      const result = await engineeringService.rejectEngineeringChangeNote(req.params.id, req.user, req.body || {})
+      sendSuccess(res, result, 'ECN rejected')
     } catch (e) { next(e) }
   }
   async updateEngineeringChangeActionStatus(req, res, next) {
@@ -181,6 +193,33 @@ class EngineeringController {
       const result = await engineeringService.updateEngineeringChangeActionStatus(req.params.id, req.params.actionId, req.body.status, req.user)
       sendSuccess(res, result, 'Action status updated')
     } catch (e) { next(e) }
+  }
+
+  /* ─────────── MINUTES OF MEETING (MOM) ─────────── */
+
+  async findAllMoms(req, res, next) {
+    try { const result = await engineeringService.findAllMoms(req.query); sendSuccess(res, result.data, 'Minutes of Meeting fetched') }
+    catch (e) { next(e) }
+  }
+  async createMom(req, res, next) {
+    try { const result = await engineeringService.createMom(req.body); sendSuccess(res, result, 'Minutes of Meeting created', 201) }
+    catch (e) { next(e) }
+  }
+  async findMomById(req, res, next) {
+    try { const result = await engineeringService.findMomById(req.params.id); sendSuccess(res, result, 'Minutes of Meeting fetched') }
+    catch (e) { next(e) }
+  }
+  async updateMom(req, res, next) {
+    try { const result = await engineeringService.updateMom(req.params.id, req.body); sendSuccess(res, result, 'Minutes of Meeting updated') }
+    catch (e) { next(e) }
+  }
+  async deleteMom(req, res, next) {
+    try { await engineeringService.deleteMom(req.params.id); sendSuccess(res, null, 'Minutes of Meeting deleted') }
+    catch (e) { next(e) }
+  }
+  async attestMom(req, res, next) {
+    try { const result = await engineeringService.attestMom(req.params.id, req.user, req.body || {}); sendSuccess(res, result, 'Attestation recorded') }
+    catch (e) { next(e) }
   }
 
   /* ─────────── PROCESS DETAIL ─────────── */

@@ -44,6 +44,7 @@
     "seed:initial": "npm run seed:initial --workspace=apps/auth-service",
     "seed:demo": "npm run seed:demo --workspace=apps/quality-service",
     "seed:dummy": "node scripts/seed-dummy.js",
+    "seed:ecn": "node scripts/seed-ecn.js",
     "repair:material-issuance": "node scripts/repair-material-issuance.js"
   },
   "dependencies": {

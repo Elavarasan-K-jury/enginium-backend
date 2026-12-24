@@ -26,6 +26,7 @@ ProcessDetail.init(
     toolIds: { type: DataTypes.JSON, allowNull: true, field: 'tool_ids' },
     notes: { type: DataTypes.TEXT, allowNull: true, field: 'notes' },
     operationImages: { type: DataTypes.JSON, allowNull: true, field: 'operation_images' },
+    drawingFiles: { type: DataTypes.JSON, allowNull: true, field: 'drawing_files' },
     programNumber: { type: DataTypes.STRING(100), allowNull: true, field: 'program_number' },
     setupTime: { type: DataTypes.STRING(50), allowNull: true, field: 'setup_time' },
     machineTime: { type: DataTypes.STRING(50), allowNull: true, field: 'machine_time' },

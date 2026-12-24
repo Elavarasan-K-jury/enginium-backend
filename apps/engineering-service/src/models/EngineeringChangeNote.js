@@ -16,13 +16,17 @@ EngineeringChangeNote.init(
     revision: { type: DataTypes.STRING(50), allowNull: true, field: 'revision' },
     ecnDetails: { type: DataTypes.TEXT, allowNull: true, field: 'ecn_details' },
     partNumber: { type: DataTypes.STRING(100), allowNull: true, field: 'part_number' },
-    approvalStatus: { type: DataTypes.STRING(50), defaultValue: 'Pending', field: 'approval_status' },
+    approvalStatus: { type: DataTypes.STRING(50), defaultValue: 'Draft', field: 'approval_status' },
     approvedBy: { type: DataTypes.STRING(500), allowNull: true, field: 'approved_by' },
     approvedAt: { type: DataTypes.DATE, allowNull: true, field: 'approved_at' },
+    submittedAt: { type: DataTypes.DATE, allowNull: true, field: 'submitted_at' },
+    submittedBy: { type: DataTypes.STRING(500), allowNull: true, field: 'submitted_by' },
+    rejectionReason: { type: DataTypes.TEXT, allowNull: true, field: 'rejection_reason' },
+    attachments: { type: DataTypes.JSON, allowNull: true, field: 'attachments' },
   },
   { sequelize, tableName: 'engineering_change_notes', paranoid: true }
 )
 
-encryptFields(EngineeringChangeNote, ['name', 'ecnDetails', 'approvedBy'])
+encryptFields(EngineeringChangeNote, ['name', 'ecnDetails', 'approvedBy', 'submittedBy', 'rejectionReason'])
 
 module.exports = EngineeringChangeNote

@@ -1,6 +1,6 @@
 const { Op } = require('sequelize')
 const {
-  sequelize, Product, Part, BOM, EngineeringChangeNote, EngineeringChangeAction,
+  sequelize, Product, Part, BOM, EngineeringChangeNote, EngineeringChangeAction, EcnApproval, Mom, MomAttendee,
   ProcessDetail, ProcessMachineMapping, Project, ProjectProduct,
   SubAssembly, SubAssemblyMaterial,
 } = require('../models')
@@ -663,7 +663,7 @@ class EngineeringService {
       this._notifyActionAssignees(ecn, actions)
     }
     const result = await this.findEngineeringChangeNoteById(ecn.id)
-    emitEvent('ecn.created', { ecnId: ecn.id, ecnNumber: ecn.ecnNumber, title: ecn.title, productNo: ecn.productNo })
+    emitEvent('ecn.created', { ecnId: ecn.id, ecnNumber: ecn.ecnNo, title: ecn.name, productNo: ecn.productNo })
     return result
   }
 
@@ -685,17 +685,22 @@ class EngineeringService {
     if (!ecn) throw new NotFoundError('Engineering Change Note')
     const item = ecn.toJSON()
     item.actions = await EngineeringChangeAction.findAll({ where: { ecnId: id }, order: [['sequenceNo', 'ASC'], ['createdAt', 'ASC']] })
+    item.approvals = await EcnApproval.findAll({ where: { ecnId: id }, order: [['createdAt', 'ASC']] })
     return item
   }
 
   async updateEngineeringChangeNote(id, data) {
     const existing = await this.findEngineeringChangeNoteById(id)
-    if (existing.approvalStatus === 'Approved' && data.actions) {
-      throw new AppError(403, 'Approved ECN actions cannot be edited')
+    if (existing.approvalStatus === 'Approved' || existing.approvalStatus === 'Submitted') {
+      throw new AppError(403, 'ECN cannot be edited while it is Submitted or Approved')
     }
     const { actions, ...ecnData } = data
     delete ecnData.approvalStatus
-    await EngineeringChangeNote.update(ecnData, { where: { id } })
+    delete ecnData.approvedBy
+    delete ecnData.approvedAt
+    delete ecnData.submittedAt
+    delete ecnData.submittedBy
+    delete ecnData.rejectionReason
     if (actions) {
       await EngineeringChangeAction.destroy({ where: { ecnId: id } })
       if (actions.length > 0) {
@@ -703,35 +708,78 @@ class EngineeringService {
         this._notifyActionAssignees({ id, ecnNo: existing.ecnNo }, actions)
       }
     }
+    await EngineeringChangeNote.update(ecnData, { where: { id } })
     return this.findEngineeringChangeNoteById(id)
   }
 
   async deleteEngineeringChangeNote(id) {
     await this.findEngineeringChangeNoteById(id)
+    await EcnApproval.destroy({ where: { ecnId: id } })
     await EngineeringChangeAction.destroy({ where: { ecnId: id } })
     await EngineeringChangeNote.destroy({ where: { id } })
     return { id }
   }
 
-  async approveEngineeringChangeNote(id, user) {
+  async _logApproval(ecnId, user, action, comment, attachments) {
+    await EcnApproval.create({
+      ecnId,
+      actor: user?.email || user?.id || null,
+      action,
+      comment: comment || null,
+      attachments: attachments || null,
+    })
+  }
+
+  async submitEngineeringChangeNote(id, user) {
     const ecn = await EngineeringChangeNote.findByPk(id)
     if (!ecn) throw new NotFoundError('Engineering Change Note')
-    if (ecn.approvalStatus === 'Approved') {
-      throw new AppError(400, 'ECN is already approved')
-    }
+    if (ecn.approvalStatus === 'Approved') throw new AppError(400, 'ECN is already approved')
+    if (ecn.approvalStatus === 'Submitted') throw new AppError(400, 'ECN is already submitted')
+    const submittedBy = user?.email || user?.id || null
+    await ecn.update({ approvalStatus: 'Submitted', submittedBy, submittedAt: new Date(), rejectionReason: null })
+    await this._logApproval(id, user, 'Submitted', null, null)
+    const result = await this.findEngineeringChangeNoteById(id)
+    emitEvent('ecn.submitted', { ecnId: ecn.id, ecnNumber: ecn.ecnNo, title: ecn.name, productNo: ecn.productNo, submittedBy })
+    return result
+  }
+
+  async approveEngineeringChangeNote(id, user, options = {}) {
+    const ecn = await EngineeringChangeNote.findByPk(id)
+    if (!ecn) throw new NotFoundError('Engineering Change Note')
+    if (ecn.approvalStatus === 'Approved') throw new AppError(400, 'ECN is already approved')
+    if (ecn.approvalStatus !== 'Submitted') throw new AppError(400, 'ECN must be submitted before it can be approved')
     const actions = await EngineeringChangeAction.findAll({ where: { ecnId: id } })
     const pending = actions.filter((a) => a.status !== 'Completed')
     if (pending.length > 0) {
       throw new AppError(409, `All ${actions.length} actions must be completed before the ECN can be approved (${pending.length} pending)`)
     }
+    const moms = await Mom.findAll({ where: { ecnId: id } })
+    for (const mom of moms) {
+      const momAttendees = await MomAttendee.findAll({ where: { momId: mom.id } })
+      const pendingAttestation = momAttendees.filter((a) => a.status !== 'Attested')
+      if (pendingAttestation.length > 0) {
+        throw new AppError(409, `Minutes of Meeting "${mom.momNo}" has ${pendingAttestation.length} pending attestation(s). All attendees must attest before the ECN can be approved.`)
+      }
+    }
     const approvedBy = user?.email || user?.id || null
-    await ecn.update({
-      approvalStatus: 'Approved',
-      approvedBy,
-      approvedAt: new Date(),
-    })
+    await ecn.update({ approvalStatus: 'Approved', approvedBy, approvedAt: new Date(), rejectionReason: null })
+    await this._logApproval(id, user, 'Approved', options.comment || null, options.attachments || null)
     const result = await this.findEngineeringChangeNoteById(id)
-    emitEvent('ecn.approved', { ecnId: ecn.id, ecnNumber: ecn.ecnNumber, title: ecn.title, approvedBy })
+    emitEvent('ecn.approved', { ecnId: ecn.id, ecnNumber: ecn.ecnNo, title: ecn.name, productNo: ecn.productNo, approvedBy })
+    return result
+  }
+
+  async rejectEngineeringChangeNote(id, user, data = {}) {
+    const ecn = await EngineeringChangeNote.findByPk(id)
+    if (!ecn) throw new NotFoundError('Engineering Change Note')
+    if (ecn.approvalStatus === 'Approved') throw new AppError(400, 'Approved ECN cannot be rejected')
+    if (ecn.approvalStatus !== 'Submitted') throw new AppError(400, 'ECN must be submitted before it can be rejected')
+    const reason = String(data.reason || '').trim()
+    if (!reason) throw new AppError(400, 'Rejection reason is required')
+    await ecn.update({ approvalStatus: 'Rejected', rejectionReason: reason })
+    await this._logApproval(id, user, 'Rejected', data.comment || reason, data.attachments || null)
+    const result = await this.findEngineeringChangeNoteById(id)
+    emitEvent('ecn.rejected', { ecnId: ecn.id, ecnNumber: ecn.ecnNo, title: ecn.name, productNo: ecn.productNo, reason })
     return result
   }
 
@@ -759,6 +807,9 @@ class EngineeringService {
       completedAt: status === 'Completed' ? new Date() : null,
       completedBy,
     })
+    if (status === 'Completed') {
+      emitEvent('ecn.action.completed', { ecnId, ecnNo: ecn.ecnNo, action: action.action, completedBy })
+    }
     return this.findEngineeringChangeNoteById(ecnId)
   }
 
@@ -770,6 +821,98 @@ class EngineeringService {
       if (result?.data?.name) return result.data.name
     } catch (err) { /* fall back below */ }
     return user.email || action.employeeName || null
+  }
+
+  /* ─────────── MINUTES OF MEETING (MOM) ─────────── */
+
+  async findAllMoms(query) {
+    const { search, ecnId, page = 1, limit = 50 } = query
+    const where = {}
+    if (search) {
+      where[Op.or] = [
+        { momNo: { [Op.iLike]: `%${search}%` } },
+        { title: { [Op.iLike]: `%${search}%` } },
+      ]
+    }
+    if (ecnId) where.ecnId = ecnId
+    const offset = (page - 1) * limit
+    const { rows, count } = await Mom.findAndCountAll({ where, offset, limit: parseInt(limit), order: [['createdAt', 'DESC']], distinct: true })
+    const momIds = rows.map((r) => r.id)
+    const attendees = momIds.length
+      ? await MomAttendee.findAll({ where: { momId: { [Op.in]: momIds } }, order: [['createdAt', 'ASC']] })
+      : []
+    const byMom = attendees.reduce((acc, a) => { (acc[a.momId] = acc[a.momId] || []).push(a); return acc }, {})
+    const data = rows.map((r) => {
+      const item = r.toJSON()
+      item.attendees = byMom[r.id] || []
+      return item
+    })
+    return { data, total: count, page: parseInt(page), limit: parseInt(limit) }
+  }
+
+  async findMomById(id) {
+    const mom = await Mom.findByPk(id)
+    if (!mom) throw new NotFoundError('Minutes of Meeting')
+    const item = mom.toJSON()
+    item.attendees = await MomAttendee.findAll({ where: { momId: id }, order: [['createdAt', 'ASC']] })
+    return item
+  }
+
+  async createMom(data) {
+    const { attendees = [], ...momData } = data
+    const mom = await Mom.create(momData)
+    if (attendees.length) {
+      await MomAttendee.bulkCreate(attendees.map((a) => ({ ...a, momId: mom.id })))
+    }
+    return this.findMomById(mom.id)
+  }
+
+  async updateMom(id, data) {
+    await this.findMomById(id)
+    const { attendees, ...momData } = data
+    await Mom.update(momData, { where: { id } })
+    if (attendees) {
+      await MomAttendee.destroy({ where: { momId: id } })
+      if (attendees.length) {
+        await MomAttendee.bulkCreate(attendees.map((a) => ({ ...a, momId: id })))
+      }
+    }
+    return this.findMomById(id)
+  }
+
+  async deleteMom(id) {
+    await this.findMomById(id)
+    await MomAttendee.destroy({ where: { momId: id } })
+    await Mom.destroy({ where: { id } })
+    return { id }
+  }
+
+  async attestMom(id, user, data = {}) {
+    const mom = await Mom.findByPk(id)
+    if (!mom) throw new NotFoundError('Minutes of Meeting')
+    const attendees = await MomAttendee.findAll({ where: { momId: id } })
+    const admin = isAdminUser(user)
+    const attendeeId = data.attendeeId || null
+
+    let attendee = null
+    if (admin && attendeeId) {
+      attendee = attendees.find((a) => a.id === attendeeId)
+    } else {
+      attendee = attendees.find((a) => a.userId === user?.id)
+    }
+
+    if (!attendee) {
+      throw new AppError(403, admin ? 'Attendee not found for this meeting' : 'You are not listed as an attendee for this meeting')
+    }
+    if (attendee.status === 'Attested') {
+      throw new AppError(400, 'This attendee has already attested')
+    }
+    await attendee.update({
+      status: 'Attested',
+      attestedAt: new Date(),
+      comment: data.comment || null,
+    })
+    return this.findMomById(id)
   }
 
   /* ─────────── PROCESS DETAIL ─────────── */

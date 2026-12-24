@@ -19,6 +19,7 @@ EngineeringChangeAction.init(
     status: { type: DataTypes.STRING(50), defaultValue: 'Pending', field: 'status' },
     completedAt: { type: DataTypes.DATE, allowNull: true, field: 'completed_at' },
     completedBy: { type: DataTypes.STRING(500), allowNull: true, field: 'completed_by' },
+    attachments: { type: DataTypes.JSON, allowNull: true, field: 'attachments' },
   },
   { sequelize, tableName: 'engineering_change_actions', paranoid: true }
 )

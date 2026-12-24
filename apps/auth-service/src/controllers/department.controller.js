@@ -1,4 +1,4 @@
-const { departmentService } = require('../services')
+const { departmentService, departmentOverviewService } = require('../services')
 const { sendSuccess } = require('@aerospace/shared-utils')
 const { Department } = require('../models')
 
@@ -13,6 +13,13 @@ class DepartmentController {
   async findAll(_req, res, next) {
     try { const departments = await departmentService.findAll(); sendSuccess(res, departments) }
     catch (error) { next(error) }
+  }
+
+  async getOverview(req, res, next) {
+    try {
+      const overview = await departmentOverviewService.getOverview(req.user)
+      sendSuccess(res, overview, 'Department overview fetched')
+    } catch (error) { next(error) }
   }
 
   async findById(req, res, next) {

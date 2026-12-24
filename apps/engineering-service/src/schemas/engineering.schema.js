@@ -42,6 +42,8 @@ const CreatePartInput = z.object({
   revision: z.string().nullish().openapi({ example: 'A' }),
   drawingNo: z.string().nullish().openapi({ example: 'DW-2001' }),
   drawingRevision: z.string().nullish().openapi({ example: 'C' }),
+  drawingFileUrl: z.string().nullish().openapi({ example: 'https://files/abc.pdf' }),
+  drawingFileName: z.string().nullish().openapi({ example: 'drawing-rev-c.pdf' }),
   make: z.array(z.string()).nullish().openapi({ example: ['Make', 'Buy'] }),
   manufacturingNo: z.array(z.string()).nullish().openapi({ example: ['MN-001', 'MN-002'] }),
   unit: z.string().min(1).openapi({ example: 'pcs' }),
@@ -100,6 +102,14 @@ const UpdateBOMInput = CreateBOMInput.partial().openapi('UpdateBOMInput')
 
 /* ─────────── ENGINEERING CHANGE NOTE ─────────── */
 
+const EcnAttachmentInput = z.object({
+  name: z.string().min(1),
+  url: z.string().min(1),
+  key: z.string().nullish(),
+  mimetype: z.string().nullish(),
+  size: z.number().nullish(),
+}).openapi('EcnAttachmentInput')
+
 const EngineeringChangeActionInput = z.object({
   action: z.string().min(1).openapi({ example: 'Revise drawing DW-1001 to Rev C' }),
   employeeId: z.string().min(1).openapi({ example: 'USR-001' }),
@@ -108,6 +118,7 @@ const EngineeringChangeActionInput = z.object({
   employeeRole: z.string().nullish().openapi({ example: 'Chief Engineer' }),
   targetDate: z.string().nullish().openapi({ example: '2026-09-01' }),
   status: z.enum(['Pending', 'In Progress', 'Completed']).nullish().default('Pending').openapi({ example: 'In Progress' }),
+  attachments: z.array(EcnAttachmentInput).nullish(),
 }).openapi('EngineeringChangeActionInput')
 
 const CreateEngineeringChangeNoteInput = z.object({
@@ -118,7 +129,8 @@ const CreateEngineeringChangeNoteInput = z.object({
   name: z.string().nullish().openapi({ example: 'Landing Gear Assembly' }),
   revision: z.string().nullish().openapi({ example: 'A' }),
   ecnDetails: z.string().nullish().openapi({ example: 'Changed material from steel to titanium' }),
-  approvalStatus: z.enum(['Pending', 'Approved']).nullish().openapi({ example: 'Pending' }),
+  approvalStatus: z.enum(['Draft', 'Submitted', 'Approved', 'Rejected', 'Pending']).nullish().openapi({ example: 'Draft' }),
+  attachments: z.array(EcnAttachmentInput).nullish(),
   actions: z.array(EngineeringChangeActionInput).nullish().openapi({ example: [{ action: 'Revise drawing', employeeId: 'USR-001', employeeName: 'Alice Johnson', employeeRole: 'Chief Engineer' }] }),
 }).openapi('CreateEngineeringChangeNoteInput')
 
@@ -127,6 +139,46 @@ const UpdateEngineeringChangeNoteInput = CreateEngineeringChangeNoteInput.partia
 const UpdateActionStatusInput = z.object({
   status: z.enum(['Pending', 'In Progress', 'Completed']).openapi({ example: 'Completed' }),
 }).openapi('UpdateActionStatusInput')
+
+const ApproveEngineeringChangeNoteInput = z.object({
+  comment: z.string().nullish(),
+  attachments: z.array(EcnAttachmentInput).nullish(),
+}).openapi('ApproveEngineeringChangeNoteInput')
+
+const RejectEngineeringChangeNoteInput = z.object({
+  reason: z.string().min(1).openapi({ example: 'Incomplete drawing revision' }),
+  comment: z.string().nullish(),
+  attachments: z.array(EcnAttachmentInput).nullish(),
+}).openapi('RejectEngineeringChangeNoteInput')
+
+/* ─────────── MINUTES OF MEETING (MOM) ─────────── */
+
+const MomAttendeeInput = z.object({
+  userId: z.string().min(1).openapi({ example: 'USR-001' }),
+  name: z.string().nullish(),
+  role: z.string().nullish(),
+  status: z.enum(['Pending', 'Attested']).nullish().default('Pending').openapi({ example: 'Pending' }),
+  comment: z.string().nullish(),
+}).openapi('MomAttendeeInput')
+
+const CreateMomInput = z.object({
+  momNo: z.string().min(1).openapi({ example: 'MOM-2026-001' }),
+  ecnId: z.string().uuid().openapi({ example: '550e8400-e29b-41d4-a716-446655440000' }),
+  title: z.string().nullish().openapi({ example: 'ECN change review meeting' }),
+  date: z.string().nullish().openapi({ example: '2026-12-23' }),
+  location: z.string().nullish().openapi({ example: 'Conference Room A' }),
+  chairperson: z.string().nullish().openapi({ example: 'Alice Johnson' }),
+  agenda: z.string().nullish().openapi({ example: 'Review ECN-001 change' }),
+  minutes: z.string().nullish().openapi({ example: 'Approved the change with minor notes.' }),
+  attachments: z.array(EcnAttachmentInput).nullish(),
+  attendees: z.array(MomAttendeeInput).nullish(),
+}).openapi('CreateMomInput')
+
+const UpdateMomInput = CreateMomInput.partial().openapi('UpdateMomInput')
+
+const AttestMomInput = z.object({
+  comment: z.string().nullish(),
+}).openapi('AttestMomInput')
 
 /* ─────────── PROCESS DETAIL ─────────── */
 
@@ -149,6 +201,7 @@ const CreateProcessDetailInput = z.object({
   alternateMachines: z.array(z.string()).nullish().openapi({ example: ['VMC-03', 'VMC-04'] }),
   notes: z.string().nullish().openapi({ example: 'Use coolant during finish pass' }),
   operationImages: z.array(z.string()).nullish().openapi({ example: ['/uploads/op1.jpg'] }),
+  drawingFiles: z.array(z.object({ name: z.string().nullish(), url: z.string() })).nullish().openapi({ example: [{ name: 'op-drawing.pdf', url: '/uploads/op-drawing.pdf' }] }),
   programNumber: z.string().nullish().openapi({ example: 'CNC-1001' }),
   setupTime: z.string().nullish().openapi({ example: '30 min' }),
   machineTime: z.string().nullish().openapi({ example: '15 min' }),
@@ -188,6 +241,37 @@ const CreateProjectInput = z.object({
 
 const UpdateProjectInput = CreateProjectInput.partial().openapi('UpdateProjectInput')
 
+/* ─────────── DRAWINGS ─────────── */
+
+const CreateDrawingFolderInput = z.object({
+  name: z.string().trim().min(1).max(200).openapi({ example: 'Brackets' }),
+  parentId: z.string().uuid().nullish().openapi({ example: '550e8400-e29b-41d4-a716-446655440000' }),
+}).openapi('CreateDrawingFolderInput')
+
+const UpdateDrawingFolderInput = z.object({
+  name: z.string().trim().min(1).max(200).nullish().openapi({ example: 'Brackets Rev B' }),
+  parentId: z.string().uuid().nullish().openapi({ example: null }),
+}).openapi('UpdateDrawingFolderInput')
+
+const CreateDrawingInput = z.object({
+  name: z.string().trim().min(1).max(200).openapi({ example: 'Bracket Assembly' }),
+  folderId: z.string().uuid().nullish().openapi({ example: '550e8400-e29b-41d4-a716-446655440000' }),
+  originalName: z.string().min(1).max(500).openapi({ example: 'Bracket Assembly.pdf' }),
+  fileKey: z.string().min(1).max(500).openapi({ example: 'b9151641-24cb-4c3c-bc22-ff7be0242e01.pdf' }),
+  url: z.string().min(1).max(1000).openapi({ example: '/uploads/b9151641-24cb-4c3c-bc22-ff7be0242e01.pdf' }),
+  mimetype: z.string().max(150).nullish().openapi({ example: 'application/pdf' }),
+  size: z.coerce.number().nonnegative().nullish().openapi({ example: 102400 }),
+  drawingNo: z.string().trim().max(100).nullish().openapi({ example: 'DWG-001' }),
+  revision: z.string().trim().max(50).nullish().openapi({ example: 'A' }),
+}).openapi('CreateDrawingInput')
+
+const UpdateDrawingInput = z.object({
+  name: z.string().trim().min(1).max(200).nullish().openapi({ example: 'Bracket Assembly Rev B' }),
+  folderId: z.string().uuid().nullish().openapi({ example: null }),
+  drawingNo: z.string().trim().max(100).nullish().openapi({ example: 'DWG-001' }),
+  revision: z.string().trim().max(50).nullish().openapi({ example: 'B' }),
+}).openapi('UpdateDrawingInput')
+
 module.exports = {
   CreateProductInput, UpdateProductInput,
   CreatePartInput, UpdatePartInput,
@@ -195,7 +279,10 @@ module.exports = {
   CreateBOMInput, UpdateBOMInput,
   CreateEngineeringChangeNoteInput, UpdateEngineeringChangeNoteInput,
   UpdateActionStatusInput,
+  ApproveEngineeringChangeNoteInput, RejectEngineeringChangeNoteInput,
+  CreateMomInput, UpdateMomInput, AttestMomInput,
   CreateProcessDetailInput, UpdateProcessDetailInput,
   CreateProcessMachineMappingInput, UpdateProcessMachineMappingInput,
   CreateProjectInput, UpdateProjectInput,
+  CreateDrawingFolderInput, UpdateDrawingFolderInput, CreateDrawingInput, UpdateDrawingInput,
 }
