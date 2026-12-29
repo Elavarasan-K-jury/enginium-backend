@@ -205,6 +205,14 @@ const CreateProcessDetailInput = z.object({
   programNumber: z.string().nullish().openapi({ example: 'CNC-1001' }),
   setupTime: z.string().nullish().openapi({ example: '30 min' }),
   machineTime: z.string().nullish().openapi({ example: '15 min' }),
+  standardSetupMinutes: z.preprocess(
+    (v) => (typeof v === 'string' ? (v.trim() === '' ? undefined : Number(v)) : v),
+    z.number().min(0).nullish()
+  ).openapi({ example: 30 }),
+  standardCycleMinutes: z.preprocess(
+    (v) => (typeof v === 'string' ? (v.trim() === '' ? undefined : Number(v)) : v),
+    z.number().min(0).nullish()
+  ).openapi({ example: 2 }),
   isFinalInspection: z.boolean().nullish().openapi({ example: false }),
 }).openapi('CreateProcessDetailInput')
 

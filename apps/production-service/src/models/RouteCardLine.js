@@ -22,6 +22,8 @@ RouteCardLine.init(
     toolIds: { type: DataTypes.JSON, allowNull: true, field: 'tool_ids' },
     setupTime: { type: DataTypes.STRING(50), allowNull: true, field: 'setup_time' },
     machineTime: { type: DataTypes.STRING(50), allowNull: true, field: 'machine_time' },
+    standardSetupMinutes: { type: DataTypes.DECIMAL(15, 4), allowNull: true, field: 'standard_setup_minutes' },
+    standardCycleMinutes: { type: DataTypes.DECIMAL(15, 4), allowNull: true, field: 'standard_cycle_minutes' },
     ncProgram: { type: DataTypes.TEXT, allowNull: true, field: 'nc_program' },
     operationImages: { type: DataTypes.JSON, allowNull: true, field: 'operation_images' },
     acceptedQty: { type: DataTypes.DECIMAL(15, 4), allowNull: true, field: 'accepted_qty' },

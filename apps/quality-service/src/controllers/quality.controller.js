@@ -145,6 +145,25 @@ try { const result = await qualityService.findAllQualityPlans(req.query); sendSu
     try { const result = await qualityService.getBomIndexParts(req.query.productId); sendSuccess(res, result, 'BOM index parts fetched') }
     catch (e) { next(e) }
   }
+  async getFaiSubassemblies(req, res, next) {
+    try {
+      const result = await qualityService.getFaiSubassemblies({
+        productId: req.query.productId,
+        productNo: req.query.productNo,
+      })
+      sendSuccess(res, result, 'Sub-assembly inward details fetched')
+    } catch (e) { next(e) }
+  }
+  async getFaiDirectMaterials(req, res, next) {
+    try {
+      const result = await qualityService.getFaiDirectMaterials({
+        productId: req.query.productId,
+        productNo: req.query.productNo,
+        batchNumber: req.query.batchNumber,
+      })
+      sendSuccess(res, result, 'Direct raw materials fetched')
+    } catch (e) { next(e) }
+  }
   async getTestedSerials(req, res, next) {
     try { const result = await qualityService.getTestedSerials(req.query.productNumber, req.query.serialNumber, req.query.batchNumber); sendSuccess(res, result, 'Tested serials fetched') }
     catch (e) { next(e) }

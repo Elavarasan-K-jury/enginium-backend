@@ -86,6 +86,32 @@ class UserService {
     }
   }
 
+  async findAssignableUsers() {
+    const systemAdminRole = await Role.findOne({ where: { slug: 'system-admin' }, attributes: ['id'] })
+    const where = { isActive: true }
+    if (systemAdminRole) where.roleId = { [Op.ne]: systemAdminRole.id }
+
+    const rows = await User.findAll({
+      where,
+      attributes: ['id', 'firstName', 'lastName', 'email', 'employeeCode', 'isActive'],
+      include: [
+        { association: 'role', attributes: ['id', 'name', 'slug'] },
+        { association: 'department', attributes: ['id', 'name', 'slug'], required: false },
+      ],
+      order: [['firstName', 'ASC'], ['lastName', 'ASC']],
+    })
+    await decryptAssociations(rows)
+    return rows.map((user) => ({
+      id: user.id,
+      name: `${user.firstName || ''} ${user.lastName || ''}`.trim(),
+      email: user.email,
+      employeeCode: user.employeeCode || null,
+      isActive: user.isActive,
+      role: user.role ? { id: user.role.id, name: user.role.name, slug: user.role.slug } : null,
+      department: user.department ? { id: user.department.id, name: user.department.name, slug: user.department.slug } : null,
+    }))
+  }
+
   async findOptions(permissionSlug) {
     const where = { isActive: true }
     if (permissionSlug) {

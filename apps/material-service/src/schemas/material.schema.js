@@ -420,6 +420,10 @@ const PurchaseInwardLineInput = z.object({
   unit: z.string().max(50).nullable().nullish(),
   requiredDate: z.string().nullable().nullish(),
   heatCode: z.string().max(100).nullable().nullish(),
+  certificateNo: z.string().max(255).nullable().nullish(),
+  certificateUrl: z.string().max(500).nullable().nullish(),
+  certificateFileName: z.string().max(255).nullable().nullish(),
+  certificateEntries: z.array(z.string().trim().min(1).max(255)).max(50).nullable().nullish(),
 })
 
 const CreatePurchaseInwardInput = z.object({

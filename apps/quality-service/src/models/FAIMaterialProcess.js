@@ -14,7 +14,13 @@ FAIMaterialProcess.init(
     supplierName: { type: DataTypes.STRING(500), allowNull: true, field: 'supplier_name' },
     supplierCode: { type: DataTypes.STRING(255), allowNull: true, field: 'supplier_code' },
     certOfConformanceNo: { type: DataTypes.STRING(255), allowNull: true, field: 'cert_of_conformance_no' },
+    customerApprovalVerification: { type: DataTypes.STRING(255), allowNull: true, defaultValue: 'N/A', field: 'customer_approval_verification' },
     functionalTestReq: { type: DataTypes.BOOLEAN, allowNull: true, defaultValue: false, field: 'functional_test_req' },
+    certificateUrl: { type: DataTypes.STRING(500), allowNull: true, field: 'certificate_url' },
+    certificateFileName: { type: DataTypes.STRING(255), allowNull: true, field: 'certificate_file_name' },
+    certificateEntries: { type: DataTypes.JSONB, allowNull: true, defaultValue: [], field: 'certificate_entries' },
+    sourceType: { type: DataTypes.STRING(50), allowNull: true, field: 'source_type' },
+    sourceKey: { type: DataTypes.STRING(255), allowNull: true, field: 'source_key' },
   },
   { sequelize, tableName: 'fai_material_processes', paranoid: true }
 )

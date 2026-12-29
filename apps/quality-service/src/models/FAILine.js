@@ -18,6 +18,10 @@ FAILine.init(
     actualData: { type: DataTypes.TEXT, allowNull: true, field: 'actual_data' },
     result: { type: DataTypes.STRING(100), allowNull: true, field: 'result' },
     inspectionMethod: { type: DataTypes.STRING(500), allowNull: true, field: 'inspection_method' },
+    designedQualifiedTooling: { type: DataTypes.STRING(500), allowNull: true, field: 'designed_qualified_tooling' },
+    nonconformanceNumber: { type: DataTypes.STRING(255), allowNull: true, field: 'nonconformance_number' },
+    inventoryNumber: { type: DataTypes.STRING(255), allowNull: true, field: 'inventory_number' },
+    inspectorIdentification: { type: DataTypes.STRING(255), allowNull: true, field: 'inspector_identification' },
   },
   { sequelize, tableName: 'fai_lines', paranoid: true }
 )

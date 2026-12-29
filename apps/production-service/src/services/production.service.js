@@ -1,6 +1,8 @@
 const { Op } = require('sequelize')
 const { sequelize, RouteCard, RouteCardLine, MachineSchedule, LogEntry, FixtureDetail, Batch, Tool } = require('../models')
-const { AppError, NotFoundError, getPlantCode, getPlantSqlFilter, emitEvent, cacheInvalidatePattern } = require('@aerospace/shared-utils')
+const { AppError, NotFoundError, getPlantCode, getPlantSqlFilter, emitEvent, cacheInvalidatePattern, callInternalApi } = require('@aerospace/shared-utils')
+
+const AUTH_SERVICE_URL = process.env.AUTH_SERVICE_URL || 'http://localhost:4001'
 
 class ProductionService {
 
@@ -334,6 +336,122 @@ class ProductionService {
     return { delayedCards: delayed.size, delayedOperations, items }
   }
 
+  _normalizeMachineName(value) {
+    const text = String(value || '').trim().replace(/\s+/g, ' ')
+    if (!text || text.toLowerCase() === 'unassigned') return null
+    return text
+  }
+
+  _summarizeProductionLogs(logs = []) {
+    const round = (value) => Math.round((value + Number.EPSILON) * 100) / 100
+    const productionCount = { produced: 0, accepted: 0, rejected: 0, byMonth: [] }
+    const productionByMonth = new Map()
+    const machines = new Map()
+    let totalHoursRaw = 0
+    let assignedHoursRaw = 0
+    let unassignedHoursRaw = 0
+    let unassignedLogCount = 0
+    let unassignedProduced = 0
+    let assignedProduced = 0
+
+    for (const log of logs) {
+      const produced = Number(log.quantityProduced) || 0
+      const accepted = Number(log.acceptedQty) || 0
+      const rejected = Number(log.quantityRejected) || 0
+      productionCount.produced += produced
+      productionCount.accepted += accepted
+      productionCount.rejected += rejected
+
+      const month = this._dateOnly(log.date)?.slice(0, 7)
+      if (month) productionByMonth.set(month, (productionByMonth.get(month) || 0) + produced)
+
+      const storedMinutes = Number(log.durationMinutes)
+      const hours = Number.isFinite(storedMinutes) && storedMinutes > 0
+        ? storedMinutes / 60
+        : this._durationHours(log.date, log.endDate, log.startTime, log.endTime)
+      if (hours > 0) totalHoursRaw += hours
+
+      const machine = this._normalizeMachineName(log.machine)
+      if (!machine) {
+        unassignedLogCount += 1
+        unassignedProduced += produced
+        if (hours > 0) unassignedHoursRaw += hours
+        continue
+      }
+
+      const key = machine.toUpperCase()
+      const row = machines.get(key) || {
+        machine,
+        logCount: 0,
+        hoursRaw: 0,
+        produced: 0,
+        accepted: 0,
+        rejected: 0,
+      }
+      row.logCount += 1
+      if (hours > 0) {
+        row.hoursRaw += hours
+        assignedHoursRaw += hours
+      }
+      row.produced += produced
+      assignedProduced += produced
+      row.accepted += accepted
+      row.rejected += rejected
+      machines.set(key, row)
+    }
+
+    productionCount.byMonth = [...productionByMonth.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([month, quantity]) => ({ month, quantity }))
+
+    const machineRows = [...machines.values()].sort((a, b) =>
+      b.hoursRaw - a.hoursRaw
+      || b.produced - a.produced
+      || a.machine.localeCompare(b.machine)
+    )
+    const activeMachineCount = machineRows.filter((row) => row.hoursRaw > 0).length
+    const totalHours = round(totalHoursRaw)
+    const assignedHours = round(assignedHoursRaw)
+    const unassignedHours = round(unassignedHoursRaw)
+    const machineProductivityRows = machineRows.map((row) => ({
+      machine: row.machine,
+      logCount: row.logCount,
+      hours: round(row.hoursRaw),
+      produced: row.produced,
+      accepted: row.accepted,
+      rejected: row.rejected,
+      unitsPerHour: row.hoursRaw > 0 ? round(row.produced / row.hoursRaw) : null,
+      acceptedPerHour: row.hoursRaw > 0 ? round(row.accepted / row.hoursRaw) : null,
+      hoursSharePercent: assignedHoursRaw > 0 ? round((row.hoursRaw / assignedHoursRaw) * 100) : 0,
+    }))
+
+    const machineHours = {
+      totalHours,
+      assignedHours,
+      unassignedHours,
+      machineCount: activeMachineCount,
+      byMachine: machineRows
+        .filter((row) => row.hoursRaw > 0)
+        .slice(0, 10)
+        .map((row) => ({ machine: row.machine, hours: round(row.hoursRaw) })),
+    }
+
+    const machineProductivity = {
+      activeMachineCount,
+      averageHoursPerMachine: activeMachineCount > 0 ? round(assignedHoursRaw / activeMachineCount) : 0,
+      averageProductionPerMachine: activeMachineCount > 0 ? round(assignedProduced / activeMachineCount) : 0,
+      productionPerHour: totalHoursRaw > 0 ? round(productionCount.produced / totalHoursRaw) : null,
+      assignedHours,
+      assignedProduced,
+      unassignedHours,
+      unassignedLogCount,
+      unassignedProduced,
+      byMachine: machineProductivityRows,
+    }
+
+    return { machineHours, machineProductivity, productionCount }
+  }
+
   async _getProductionKpis({ from, to } = {}) {
     const fromDate = this._dateOnly(from)
     const toDate = this._dateOnly(to)
@@ -347,7 +465,7 @@ class ProductionService {
     const [logs, incompleteLines] = await Promise.all([
       LogEntry.findAll({
         where: logWhere,
-        attributes: ['date', 'endDate', 'machine', 'startTime', 'endTime', 'quantityProduced', 'acceptedQty', 'quantityRejected'],
+        attributes: ['date', 'endDate', 'machine', 'startTime', 'endTime', 'durationMinutes', 'quantityProduced', 'acceptedQty', 'quantityRejected'],
         raw: true,
       }),
       RouteCardLine.findAll({
@@ -356,40 +474,7 @@ class ProductionService {
       }),
     ])
 
-    const roundHours = (value) => Math.round((value + Number.EPSILON) * 100) / 100
-    const hoursByMachine = new Map()
-    const productionByMonth = new Map()
-    const productionCount = { produced: 0, accepted: 0, rejected: 0, byMonth: [] }
-
-    for (const log of logs) {
-      const produced = Number(log.quantityProduced) || 0
-      productionCount.produced += produced
-      productionCount.accepted += Number(log.acceptedQty) || 0
-      productionCount.rejected += Number(log.quantityRejected) || 0
-
-      const month = this._dateOnly(log.date)?.slice(0, 7)
-      if (month) productionByMonth.set(month, (productionByMonth.get(month) || 0) + produced)
-
-      const hours = this._durationHours(log.date, log.endDate, log.startTime, log.endTime)
-      if (hours > 0) {
-        const machine = String(log.machine || '').trim() || 'Unassigned'
-        hoursByMachine.set(machine, (hoursByMachine.get(machine) || 0) + hours)
-      }
-    }
-
-    productionCount.byMonth = [...productionByMonth.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([month, quantity]) => ({ month, quantity }))
-
-    const machineRows = [...hoursByMachine.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([machine, hours]) => ({ machine, hours: roundHours(hours) }))
-
-    const machineHours = {
-      totalHours: roundHours(machineRows.reduce((sum, row) => sum + row.hours, 0)),
-      machineCount: machineRows.length,
-      byMachine: machineRows.slice(0, 10),
-    }
+    const { machineHours, machineProductivity, productionCount } = this._summarizeProductionLogs(logs)
 
     let jobDelays = { delayedCards: 0, delayedOperations: 0, items: [] }
     if (incompleteLines.length) {
@@ -426,7 +511,7 @@ class ProductionService {
       })
     }
 
-    return { jobDelays, machineHours, productionCount }
+    return { jobDelays, machineHours, machineProductivity, productionCount }
   }
 
   /* ─────────── ROUTE CARD ─────────── */
@@ -1123,24 +1208,94 @@ class ProductionService {
     }
   }
 
-  async createLogEntry(data) {
+  _strictDurationMinutes({ date, endDate, startTime, endTime } = {}) {
+    const startDay = this._dateOnly(date)
+    const endDay = this._dateOnly(endDate) || startDay
+    const startSeconds = this._timeSeconds(startTime)
+    const endSeconds = this._timeSeconds(endTime)
+    if (!startDay || !endDay || startSeconds === null || endSeconds === null) {
+      throw new AppError(400, 'Date, start time and end time are required to log work')
+    }
+    const startMs = Date.parse(`${startDay}T00:00:00.000Z`) + startSeconds * 1000
+    const endMs = Date.parse(`${endDay}T00:00:00.000Z`) + endSeconds * 1000
+    if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
+      throw new AppError(400, 'Invalid log date or time')
+    }
+    const diffMs = endMs - startMs
+    if (diffMs <= 0) {
+      throw new AppError(400, 'End time must be after start time. For overnight work, set an end date.')
+    }
+    if (diffMs > 24 * 60 * 60 * 1000) {
+      throw new AppError(400, 'Log duration cannot exceed 24 hours')
+    }
+    const minutes = Math.round(diffMs / 60000)
+    if (minutes <= 0) throw new AppError(400, 'Log duration must be at least one minute')
+    return minutes
+  }
+
+  async _resolveOperatorName(userId, fallbackName) {
+    if (!userId) throw new AppError(401, 'Authenticated operator is required to log work')
+    try {
+      const result = await callInternalApi(`${AUTH_SERVICE_URL}/internal/users/${userId}`)
+      const name = String(result?.data?.name || '').trim()
+      if (name) return name
+    } catch (err) { /* fall back to snapshot below */ }
+    return String(fallbackName || '').trim() || 'Operator'
+  }
+
+  async _resolveLogLine(data) {
+    const routeCardNo = String(data.routeCardNo || '').trim()
+    const rc = await RouteCard.findOne({ where: { routeCardNo } })
+    if (!rc) throw new AppError(400, `Route card "${routeCardNo}" was not found`)
+    const lines = await RouteCardLine.findAll({ where: { routeCardId: rc.id }, order: [['sequenceNo', 'ASC']] })
+    let line = null
+    if (data.routeCardLineId) {
+      line = lines.find((l) => String(l.id) === String(data.routeCardLineId))
+      if (!line) throw new AppError(400, 'Selected operation line does not belong to this route card')
+      if (data.operationDetail && this._normalizeOperation(data.operationDetail) !== this._normalizeOperation(line.operationDetail)) {
+        throw new AppError(400, 'Selected operation line does not match the operation')
+      }
+    } else {
+      const operation = this._normalizeOperation(data.operationDetail)
+      if (!operation) throw new AppError(400, 'Select a route card operation before logging work')
+      const matches = lines.filter((l) => this._normalizeOperation(l.operationDetail) === operation)
+      if (matches.length > 1) throw new AppError(400, 'Multiple route-card operations match this operation. Select the exact operation line.')
+      if (!matches.length) throw new AppError(400, `Operation "${data.operationDetail}" is not on route card "${routeCardNo}"`)
+      line = matches[0]
+    }
+    return { rc, line }
+  }
+
+  async createLogEntry(data, meta = {}) {
     if (!data.quantityProduced || data.quantityProduced <= 0) {
       throw new AppError(400, 'Quantity produced must be more than 0')
     }
-    await this.assertFinalLogQaGate(data)
-    const target = await this.batchTargetFor(data.routeCardNo)
+    const durationMinutes = this._strictDurationMinutes(data)
+    const operatorName = await this._resolveOperatorName(meta.userId, data.operatorName || meta.userEmail)
+    const { rc, line } = await this._resolveLogLine(data)
+    const payload = {
+      ...data,
+      routeCardNo: rc.routeCardNo,
+      routeCardLineId: line.id,
+      operationDetail: line.operationDetail,
+      operatorUserId: meta.userId,
+      operatorName,
+      durationMinutes,
+    }
+    await this.assertFinalLogQaGate(payload)
+    const target = await this.batchTargetFor(payload.routeCardNo)
     if (target != null) {
-      const entries = await LogEntry.findAll({ where: { routeCardNo: data.routeCardNo } })
+      const entries = await LogEntry.findAll({ where: { routeCardNo: payload.routeCardNo } })
       const produced = entries
-        .filter((e) => e.operationDetail === data.operationDetail)
+        .filter((e) => e.routeCardLineId === line.id || (!e.routeCardLineId && e.operationDetail === payload.operationDetail))
         .reduce((sum, e) => sum + (e.quantityProduced || 0), 0)
       const remaining = target - produced
-      if (data.quantityProduced > remaining) {
-        throw new AppError(400, `Quantity produced (${data.quantityProduced}) exceeds the remaining batch target for this operation (${remaining}). Max ${remaining} allowed.`)
+      if (payload.quantityProduced > remaining) {
+        throw new AppError(400, `Quantity produced (${payload.quantityProduced}) exceeds the remaining batch target for this operation (${remaining}). Max ${remaining} allowed.`)
       }
     }
-    const logNo = data.logNo || await this.nextLogNo(data.date)
-    const entry = await LogEntry.create({ ...data, logNo })
+    const logNo = payload.logNo || await this.nextLogNo(payload.date)
+    const entry = await LogEntry.create({ ...payload, logNo })
     await this.syncProcessStatus(entry)
     await Promise.all([
       cacheInvalidatePattern('production:machine-schedules'),

@@ -9,6 +9,11 @@ const numericField = z.preprocess(
   z.number().nullish()
 )
 
+const standardMinutesField = z.preprocess(
+  (v) => (typeof v === 'string' ? (v.trim() === '' ? undefined : Number(v)) : v),
+  z.number().min(0).nullish()
+)
+
 /* ─────────── ROUTE CARD ─────────── */
 
 const CreateRouteCardInput = z.object({
@@ -45,6 +50,8 @@ const CreateRouteCardLineInput = z.object({
   fixtureIds: z.array(z.string()).nullish().openapi({ example: ['4c9f03b7-...'] }),
   setupTime: z.string().nullish().openapi({ example: '00:30:00' }),
   machineTime: z.string().nullish().openapi({ example: '02:00:00' }),
+  standardSetupMinutes: standardMinutesField.openapi({ example: 30 }),
+  standardCycleMinutes: standardMinutesField.openapi({ example: 2 }),
   ncProgram: z.string().nullish().openapi({ example: 'O1001 (G54 G90 ...)' }),
   operationImages: z.array(z.string()).nullish().openapi({ example: ['/uploads/abc.jpg'] }),
   acceptedQty: numericField.openapi({ example: 100 }),
@@ -96,9 +103,10 @@ const CreateLogEntryInput = z.object({
   date: z.string().nullish().openapi({ example: '2024-03-15' }),
   endDate: z.string().nullish().openapi({ example: '2024-03-16' }),
   routeCardNo: z.string().min(1).openapi({ example: 'RC-2024-001' }),
+  routeCardLineId: z.string().uuid().nullish().openapi({ example: '550e8400-e29b-41d4-a716-446655440000' }),
   operationDetail: z.string().nullish().openapi({ example: 'CNC Turning' }),
   machine: z.string().nullish().openapi({ example: 'CNC-01' }),
-  operatorName: z.string().min(1).openapi({ example: 'John Smith' }),
+  operatorName: z.string().nullish().openapi({ example: 'John Smith' }),
   startTime: z.string().nullish().openapi({ example: '08:00' }),
   endTime: z.string().nullish().openapi({ example: '16:00' }),
   quantityProduced: z.number().int().positive().openapi({ example: 50 }),
@@ -166,6 +174,70 @@ const CreateToolInput = z.object({
 
 const UpdateToolInput = CreateToolInput.partial().openapi('UpdateToolInput')
 
+/* ─────────── SHIFT ─────────── */
+
+const ShiftDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format')
+const ShiftTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Time must be in HH:mm format')
+
+const CreateShiftInput = z.object({
+  name: z.string().trim().min(1, 'Shift name is required').max(100, 'Shift name must be 100 characters or fewer').openapi({ example: 'Shift A' }),
+  description: z.string().trim().max(500, 'Description must be 500 characters or fewer').nullish().openapi({ example: 'Morning production shift' }),
+  startDate: ShiftDate.openapi({ example: '2026-12-26' }),
+  startTime: ShiftTime.openapi({ example: '08:00' }),
+  endDate: ShiftDate.openapi({ example: '2026-12-26' }),
+  endTime: ShiftTime.openapi({ example: '16:30' }),
+  weeklyOffDays: z.array(z.number().int().min(0).max(6)).optional().openapi({ example: [0, 6] }),
+  isActive: z.boolean().optional().openapi({ example: true }),
+}).openapi('CreateShiftInput')
+
+const UpdateShiftInput = CreateShiftInput.partial().openapi('UpdateShiftInput')
+
+const CreateShiftAssignmentInput = z.object({
+  userIds: z.array(z.string().uuid('Invalid user ID')).min(1, 'At least one user must be selected').max(500).openapi({ example: ['550e8400-e29b-41d4-a716-446655440000'] }),
+  shiftId: z.string().uuid('A valid shift is required').openapi({ example: '4c9f03b7-6f7e-4a63-9a4b-5d1f2c3e4a5b' }),
+  effectiveFrom: ShiftDate.openapi({ example: '2026-12-26' }),
+}).openapi('CreateShiftAssignmentInput')
+
+const ShiftRotationFields = {
+  fromShiftId: z.string().uuid('A valid source shift is required').openapi({ example: '4c9f03b7-6f7e-4a63-9a4b-5d1f2c3e4a5b' }),
+  toShiftId: z.string().uuid('A valid target shift is required').openapi({ example: '8f2a6c1d-3b4e-4f5a-9c6d-7e8f9a0b1c2d' }),
+  userIds: z.array(z.string().uuid('Invalid user ID')).min(1, 'At least one employee must be selected').max(500, 'No more than 500 employees can be selected').openapi({ example: ['550e8400-e29b-41d4-a716-446655440000'] }),
+  fromDate: ShiftDate.openapi({ example: '2026-12-29' }),
+  toDate: ShiftDate.openapi({ example: '2026-12-31' }),
+  remarks: z.string().trim().max(500, 'Remarks must be 500 characters or fewer').nullish().openapi({ example: 'Annual maintenance coverage' }),
+}
+
+const CreateShiftRotationInput = z.object(ShiftRotationFields).openapi('CreateShiftRotationInput')
+const UpdateShiftRotationInput = z.object(ShiftRotationFields).openapi('UpdateShiftRotationInput')
+
+const ShiftSwapFields = {
+  user1Id: z.string().uuid('A valid first employee is required').openapi({ example: '550e8400-e29b-41d4-a716-446655440000' }),
+  user2Id: z.string().uuid('A valid second employee is required').openapi({ example: '6ba7b810-9dad-11d1-80b4-00c04fd430c8' }),
+  fromDate: ShiftDate.openapi({ example: '2026-12-29' }),
+  toDate: ShiftDate.openapi({ example: '2026-12-31' }),
+  reason: z.string().trim().max(500, 'Reason must be 500 characters or fewer').nullish().openapi({ example: 'Shift coverage swap' }),
+}
+
+const CreateShiftSwapInput = z.object(ShiftSwapFields).openapi('CreateShiftSwapInput')
+const UpdateShiftSwapInput = z.object(ShiftSwapFields).openapi('UpdateShiftSwapInput')
+
+/* ─────────── HOLIDAY ─────────── */
+
+const HolidayDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Holiday date must be in YYYY-MM-DD format')
+const HolidayName = z.string().trim().min(1, 'Holiday name is required').max(150, 'Holiday name must be 150 characters or fewer')
+
+const CreateHolidayInput = z.object({
+  name: HolidayName.openapi({ example: 'New Year\'s Day' }),
+  date: HolidayDate.openapi({ example: '2027-01-01' }),
+}).openapi('CreateHolidayInput')
+
+const UpdateHolidayInput = CreateHolidayInput.partial().openapi('UpdateHolidayInput')
+
+const BulkHolidayInput = z.object({
+  year: z.number().int().min(1900, 'Year must be a valid four-digit year').max(9999, 'Year must be a valid four-digit year').nullish(),
+  holidays: z.array(CreateHolidayInput).min(1, 'At least one holiday row is required').max(2000, 'No more than 2000 holidays can be uploaded at once'),
+}).openapi('BulkHolidayInput')
+
 module.exports = {
   CreateRouteCardInput, UpdateRouteCardInput,
   CreateRouteCardLineInput, UpdateRouteCardLineInput,
@@ -175,4 +247,8 @@ module.exports = {
   CreateFixtureDetailInput, UpdateFixtureDetailInput,
   CreateBatchInput, UpdateBatchInput,
   CreateToolInput, UpdateToolInput,
+  CreateShiftInput, UpdateShiftInput, CreateShiftAssignmentInput,
+  CreateShiftRotationInput, UpdateShiftRotationInput,
+  CreateShiftSwapInput, UpdateShiftSwapInput,
+  CreateHolidayInput, UpdateHolidayInput, BulkHolidayInput,
 }

@@ -3,6 +3,7 @@ const { StorageConfig, User, RolePermission, Permission, UserPermission } = requ
 const { config } = require('../config')
 const { expandSlugs, getHeadlineSlugFor } = require('../utils/permission-tree')
 const { activityLogService } = require('../services/activityLog.service')
+const { userService } = require('../services/user.service')
 
 const internalAuth = (req, res, next) => {
   const key = req.headers['x-api-key']
@@ -25,6 +26,13 @@ class InternalController {
       const record = await StorageConfig.findOne({ where: { isActive: true }, order: [['createdAt', 'DESC']] })
       if (!record) return sendError(res, 'No active storage configuration', 404)
       sendSuccess(res, record.toJSON())
+    } catch (error) { next(error) }
+  }
+
+  async findAssignableUsers(req, res, next) {
+    try {
+      const users = await userService.findAssignableUsers()
+      sendSuccess(res, users)
     } catch (error) { next(error) }
   }
 

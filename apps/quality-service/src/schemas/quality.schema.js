@@ -135,9 +135,16 @@ const FAIIndexPartSchema = z.object({
   indexNo: z.number().int().nullish(),
   partNumber: z.string().nullish().nullable(),
   partName: z.string().nullish().nullable(),
+  partType: z.string().max(255).nullish().nullable(),
   serialNumber: z.string().nullish().nullable(),
   fairIdentifier: z.string().nullish().nullable(),
   comments: z.string().nullish().nullable(),
+  orderNo: z.string().max(100).nullish().nullable(),
+  supplierName: z.string().max(500).nullish().nullable(),
+  subAssemblyCode: z.string().max(100).nullish().nullable(),
+  subAssemblyName: z.string().max(500).nullish().nullable(),
+  dcReference: z.string().max(100).nullish().nullable(),
+  dcDate: z.string().nullish().nullable(),
 })
 
 const FAIMaterialProcessSchema = z.object({
@@ -148,7 +155,13 @@ const FAIMaterialProcessSchema = z.object({
   supplierName: z.string().nullish().nullable(),
   supplierCode: z.string().nullish().nullable(),
   certOfConformanceNo: z.string().nullish().nullable(),
+  customerApprovalVerification: z.string().max(255).nullish().nullable(),
   functionalTestReq: z.boolean().nullish().nullable(),
+  certificateUrl: z.string().max(500).nullish().nullable(),
+  certificateFileName: z.string().max(255).nullish().nullable(),
+  certificateEntries: z.array(z.string().trim().min(1).max(255)).max(50).nullish().nullable(),
+  sourceType: z.string().max(50).nullish().nullable(),
+  sourceKey: z.string().max(255).nullish().nullable(),
 })
 
 const FAILineSchema = z.object({
@@ -163,6 +176,10 @@ const FAILineSchema = z.object({
   actualData: z.string().nullish().nullable(),
   result: z.string().nullish().nullable(),
   inspectionMethod: z.string().nullish().nullable(),
+  designedQualifiedTooling: z.string().max(500).nullish().nullable(),
+  nonconformanceNumber: z.string().max(255).nullish().nullable(),
+  inventoryNumber: z.string().max(255).nullish().nullable(),
+  inspectorIdentification: z.string().max(255).nullish().nullable(),
 })
 
 const CreateFAIReportInput = z.object({
@@ -178,7 +195,13 @@ const CreateFAIReportInput = z.object({
   manufacturingOrg: z.string().nullish().nullable(),
   poNumber: z.string().nullish().nullable(),
   detailAssyFai: z.enum(['detail', 'assy']).nullish().nullable(),
+  fullPartialFai: z.enum(['full', 'partial']).nullish().nullable(),
   materialType: z.string().nullish().nullable(),
+  manufacturingProcessReference: z.string().max(500).nullish().nullable(),
+  supplierCode: z.string().max(255).nullish().nullable(),
+  baselinePartNumber: z.string().max(255).nullish().nullable(),
+  documentedNonconformance: z.boolean().nullish().nullable(),
+  comments: z.string().nullish().nullable(),
   customerName: z.string().nullish().nullable(),
   reasonForFai: z.string().nullish().nullable(),
   programProject: z.string().nullish().nullable(),

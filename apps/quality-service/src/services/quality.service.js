@@ -75,6 +75,10 @@ function groupFaiCharacteristics(characteristics) {
         lowerTol: row.lowerTol,
         upperTol: row.upperTol,
         inspectionMethod: row.inspectionMethod,
+        designedQualifiedTooling: row.designedQualifiedTooling,
+        nonconformanceNumber: row.nonconformanceNumber,
+        inventoryNumber: row.inventoryNumber,
+        inspectorIdentification: row.inspectorIdentification,
         rows: [],
       }
       map.set(key, group)
@@ -728,6 +732,248 @@ class QualityService {
     } catch { return [] }
   }
 
+  async getFaiSubassemblies({ productId, productNo } = {}) {
+    if (!productId && !productNo) return []
+    const plantScope = getPlantSqlFilter('oi.plant_id')
+    const conditions = []
+    const replacements = { ...plantScope.replacements }
+    if (productId) {
+      conditions.push('oil.product_id = :productId')
+      replacements.productId = productId
+    }
+    if (productNo) {
+      conditions.push('LOWER(oil.product_no) = LOWER(:productNo)')
+      replacements.productNo = productNo
+    }
+    const [rows] = await sequelize.query(`
+      SELECT oil.id AS "sourceId",
+             oi.order_number AS "orderNo",
+             oi.supplier_name AS "supplierName",
+             oi.dc_reference AS "dcReference",
+             TO_CHAR(oi.dc_date, 'YYYY-MM-DD') AS "dcDate",
+             oil.product_no AS "partNumber",
+             oil.product_name AS "partName",
+             oil.sub_assembly_code AS "subAssemblyCode",
+             oil.sub_assembly_name AS "subAssemblyName",
+             oil.revision AS "revision",
+             oil.quantity_received AS "quantityReceived",
+             oil.inspection_status AS "inspectionStatus"
+      FROM outsourcing_inward_lines oil
+      JOIN outsourcing_inwards oi ON oi.id = oil.outsourcing_inward_id
+      WHERE oil.deleted_at IS NULL
+        AND oi.deleted_at IS NULL
+        AND (${conditions.join(' OR ')})${plantScope.clause}
+      ORDER BY oi.dc_date DESC NULLS LAST, oi.created_at DESC, oil.created_at ASC
+    `, { replacements })
+    return Promise.all((rows || []).map(async (row) => ({
+      ...row,
+      supplierName: await this.maybeDecryptValue(row.supplierName),
+    })))
+  }
+
+  async getFaiDirectMaterials({ productId, productNo, batchNumber } = {}) {
+    if (!productId && !productNo) return []
+    let resolvedProductNo = productNo || null
+    if (!resolvedProductNo && productId) {
+      const scope = getPlantSqlFilter('plant_id')
+      const [products] = await sequelize.query(
+        `SELECT product_no FROM products WHERE id = :productId AND deleted_at IS NULL${scope.clause} LIMIT 1`,
+        { replacements: { productId, ...scope.replacements } }
+      )
+      resolvedProductNo = products?.[0]?.product_no || null
+    }
+    if (!resolvedProductNo && !productId) return []
+
+    const bomScope = getPlantSqlFilter('b.plant_id')
+    const bomConditions = []
+    const bomReplacements = { ...bomScope.replacements }
+    if (resolvedProductNo) {
+      bomConditions.push('LOWER(b.product_part_no) = LOWER(:productNo)')
+      bomReplacements.productNo = resolvedProductNo
+    }
+    if (productId) {
+      bomConditions.push('b.product_part_id = :productId')
+      bomReplacements.productId = productId
+    }
+    const [bomRows] = await sequelize.query(`
+      SELECT b.component_part_no AS "partNumber",
+             b.component_part_name AS "partName",
+             COALESCE(b.component_revision, b.revision) AS "specRevNumber",
+             b.unit
+      FROM boms b
+      WHERE b.deleted_at IS NULL
+        AND b.status = 'Active'
+        AND (${bomConditions.join(' OR ')})
+        AND b.sub_assembly_id IS NULL
+        AND (b.sub_assembly_code IS NULL OR TRIM(b.sub_assembly_code) = '')
+        AND (b.sub_assembly_name IS NULL OR TRIM(b.sub_assembly_name) = '' OR LOWER(TRIM(b.sub_assembly_name)) = 'direct')${bomScope.clause}
+      ORDER BY b.sequence_no ASC NULLS LAST, b.component_part_no ASC
+    `, { replacements: bomReplacements })
+    const bomMap = new Map()
+    for (const row of bomRows || []) {
+      const key = String(row.partNumber || '').trim().toLowerCase()
+      if (!key || bomMap.has(key)) continue
+      bomMap.set(key, row)
+    }
+
+    const mrDirect = new Map()
+    if (batchNumber) {
+      const mrScope = getPlantSqlFilter('mr.plant_id')
+      const batchScope = getPlantSqlFilter('pb.plant_id', 'batchPlantScopeId')
+      const mrConditions = [
+        `(mr.batch_number = :batchNumber
+          OR mr.work_order_batch_number = :batchNumber
+          OR mr.work_order_id::text IN (
+            SELECT pb.work_order_id::text FROM production_batches pb
+            WHERE pb.batch_number = :batchNumber AND pb.deleted_at IS NULL${batchScope.clause}
+          ))`,
+      ]
+      const mrReplacements = { batchNumber, ...mrScope.replacements, ...batchScope.replacements }
+      if (resolvedProductNo) {
+        mrConditions.push("LOWER(COALESCE(mr.product_part_no, '')) = LOWER(:productNo)")
+        mrReplacements.productNo = resolvedProductNo
+      }
+      const [mrRows] = await sequelize.query(`
+        SELECT mr.id, mr.component_part_no AS "partNumber", mr.component_part_name AS "partName",
+               mr.unit, mr.sub_assembly_id AS "subAssemblyId", mr.sub_assembly_code AS "subAssemblyCode",
+               mr.sub_assembly_name AS "subAssemblyName", mr.sub_assembly_breakdown AS "subAssemblyBreakdown"
+        FROM material_requirements mr
+        WHERE mr.deleted_at IS NULL
+          AND ${mrConditions.join(' AND ')}${mrScope.clause}
+        ORDER BY mr.created_at DESC, mr.component_part_no ASC
+      `, { replacements: mrReplacements })
+
+      for (const row of mrRows || []) {
+        const breakdown = Array.isArray(row.subAssemblyBreakdown) ? row.subAssemblyBreakdown : []
+        const direct = breakdown.length
+          ? breakdown.some((entry) => {
+            const name = String(entry?.name || entry?.subAssemblyName || '').trim().toLowerCase()
+            const code = String(entry?.code || entry?.subAssemblyCode || '').trim()
+            const id = entry?.subAssemblyId || null
+            return name === 'direct' || (!id && !code)
+          })
+          : (!row.subAssemblyId && !String(row.subAssemblyCode || '').trim() && (!row.subAssemblyName || String(row.subAssemblyName).trim().toLowerCase() === 'direct'))
+        if (!direct) continue
+        const key = String(row.partNumber || '').trim().toLowerCase()
+        if (!key) continue
+        if (!mrDirect.has(key)) {
+          mrDirect.set(key, {
+            partNumber: row.partNumber,
+            partName: row.partName || bomMap.get(key)?.partName || null,
+            specRevNumber: bomMap.get(key)?.specRevNumber || null,
+            unit: row.unit || bomMap.get(key)?.unit || null,
+            mrIds: new Set(),
+          })
+        }
+        mrDirect.get(key).mrIds.add(row.id)
+      }
+    }
+
+    const components = mrDirect.size
+      ? [...mrDirect.entries()].map(([key, value]) => ({ key, ...value }))
+      : [...bomMap.entries()].map(([key, value]) => ({
+        key,
+        partNumber: value.partNumber,
+        partName: value.partName,
+        specRevNumber: value.specRevNumber,
+        unit: value.unit,
+        mrIds: new Set(),
+      }))
+    if (!components.length) return []
+
+    const partNos = [...new Set(components.map((c) => c.key).filter(Boolean))]
+    const piScope = getPlantSqlFilter('pi.plant_id')
+    const [purchaseRows] = await sequelize.query(`
+      SELECT LOWER(TRIM(pil.part_number)) AS "partKey",
+             pil.part_number AS "partNumber",
+             pil.description AS "description",
+             pil.revision AS "revision",
+             pil.heat_code AS "heatCode",
+             pil.certificate_no AS "certificateNo",
+             pil.certificate_url AS "certificateUrl",
+             pil.certificate_file_name AS "certificateFileName",
+             pil.certificate_entries AS "certificateEntries",
+             pi.order_number AS "orderNo",
+             pi.dc_reference AS "dcReference",
+             TO_CHAR(pi.dc_date, 'YYYY-MM-DD') AS "dcDate",
+             pi.supplier_name AS "supplierName",
+             s.code AS "supplierCode",
+             pi.created_at AS "createdAt"
+      FROM purchase_inward_lines pil
+      JOIN purchase_inwards pi ON pi.id = pil.purchase_inward_id
+      LEFT JOIN suppliers s ON s.id = pi.supplier_id AND s.deleted_at IS NULL
+      WHERE pil.deleted_at IS NULL
+        AND pi.deleted_at IS NULL
+        AND LOWER(TRIM(pil.part_number)) IN (:partNos)${piScope.clause}
+      ORDER BY pi.dc_date DESC NULLS LAST, pi.created_at DESC, pil.created_at DESC
+    `, { replacements: { partNos, ...piScope.replacements } })
+    const purchaseMap = new Map()
+    for (const row of purchaseRows || []) {
+      const key = row.partKey
+      if (!key) continue
+      if (!purchaseMap.has(key)) purchaseMap.set(key, [])
+      purchaseMap.get(key).push(row)
+    }
+
+    const mrIds = [...new Set(components.flatMap((c) => [...c.mrIds]))]
+    const heatMap = new Map()
+    if (mrIds.length) {
+      const issueScope = getPlantSqlFilter('mi.plant_id')
+      const [heatRows] = await sequelize.query(`
+        SELECT mi.mr_requirement_id AS "mrRequirementId", TRIM(mi.heat_code) AS "heatCode"
+        FROM material_issues mi
+        WHERE mi.deleted_at IS NULL
+          AND mi.mr_requirement_id IN (:mrIds)
+          AND mi.heat_code IS NOT NULL
+          AND TRIM(mi.heat_code) <> ''${issueScope.clause}
+      `, { replacements: { mrIds, ...issueScope.replacements } })
+      for (const row of heatRows || []) {
+        if (!heatMap.has(row.mrRequirementId)) heatMap.set(row.mrRequirementId, new Set())
+        heatMap.get(row.mrRequirementId).add(String(row.heatCode || '').trim().toLowerCase())
+      }
+    }
+
+    const result = []
+    for (const component of components) {
+      let candidates = purchaseMap.get(component.key) || []
+      const heatCodes = new Set()
+      for (const mrId of component.mrIds) {
+        for (const code of heatMap.get(mrId) || []) heatCodes.add(code)
+      }
+      if (heatCodes.size) {
+        const matched = candidates.filter((row) => heatCodes.has(String(row.heatCode || '').trim().toLowerCase()))
+        if (matched.length) candidates = matched
+      }
+      const primary = candidates[0] || null
+      const partName = component.partName || primary?.description || null
+      const certificateRows = candidates.filter((row) =>
+        row.certificateNo || row.certificateUrl || row.certificateFileName ||
+        (Array.isArray(row.certificateEntries) && row.certificateEntries.length))
+      const certEntries = [...new Set(certificateRows.flatMap((row) => [
+        ...(Array.isArray(row.certificateEntries) ? row.certificateEntries : []),
+        ...(row.certificateNo ? [row.certificateNo] : []),
+      ].map((entry) => String(entry || '').trim()).filter(Boolean)))]
+      const previewRow = certificateRows.find((row) => row.certificateUrl) || null
+      const certFileName = previewRow?.certificateFileName || certificateRows.find((row) => row.certificateFileName)?.certificateFileName || (previewRow?.certificateUrl ? previewRow.certificateUrl.split('/').pop() : null)
+      result.push({
+        lineNo: result.length + 1,
+        materialProcessName: [component.partNumber, partName].filter(Boolean).join(' — ') || null,
+        specRevNumber: component.specRevNumber || primary?.revision || null,
+        supplierName: primary ? await this.maybeDecryptValue(primary.supplierName) : null,
+        supplierCode: primary?.supplierCode || null,
+        certOfConformanceNo: certEntries.length ? certEntries.join(', ') : null,
+        certificateEntries: certEntries,
+        customerApprovalVerification: 'N/A',
+        certificateUrl: previewRow?.certificateUrl || null,
+        certificateFileName: certFileName || null,
+        functionalTestReq: false,
+        sourceType: 'direct_material',
+        sourceKey: component.key,
+      })
+    }
+    return result
+  }
+
   async getTestedSerials(productNumber, serialNumber, batchNumber) {
     if (!productNumber) return []
     const plans = await QualityPlan.findAll({ where: { productPartNo: productNumber }, include: ['lines'] })
@@ -803,6 +1049,43 @@ class QualityService {
       ],
     })
     if (!report) throw new NotFoundError('FAI Report')
+    await this.syncFaiMaterialCertificates(report)
+    return report
+  }
+
+  async syncFaiMaterialCertificates(report) {
+    const rows = report.materialProcesses || []
+    if (!rows.length || !report.productNumber) return report
+    let directRows = []
+    try {
+      directRows = await this.getFaiDirectMaterials({
+        productNo: report.productNumber,
+        ...(report.batchNumber ? { batchNumber: report.batchNumber } : {}),
+      })
+    } catch {
+      return report
+    }
+    if (!directRows.length) return report
+    for (const mp of rows) {
+      const nameKey = String(mp.materialProcessName || '').trim().toLowerCase()
+      const partKey = nameKey.split(/\s+—\s+/)[0].trim()
+      const sourceKey = String(mp.sourceKey || '').trim().toLowerCase()
+      const match = directRows.find((row) => {
+        const rowKey = String(row.sourceKey || '').trim().toLowerCase()
+        const rowName = String(row.materialProcessName || '').trim().toLowerCase()
+        return (sourceKey && rowKey && sourceKey === rowKey) ||
+          (nameKey && rowName && nameKey === rowName) ||
+          (partKey && rowKey && partKey === rowKey)
+      })
+      const entries = Array.isArray(match?.certificateEntries)
+        ? [...new Set(match.certificateEntries.map((entry) => String(entry || '').trim()).filter(Boolean))]
+        : []
+      if (!entries.length) continue
+      mp.certificateEntries = entries
+      mp.certOfConformanceNo = entries.join(', ')
+      if (match.certificateUrl) mp.certificateUrl = match.certificateUrl
+      if (match.certificateFileName) mp.certificateFileName = match.certificateFileName
+    }
     return report
   }
 
@@ -838,7 +1121,6 @@ class QualityService {
 
   async exportFAIReportExcel(id, res) {
     const report = await this.findFAIReportById(id)
-    const docSeries = await resolveDocumentSeries('quality.fai_report')
     const ExcelJS = require('exceljs')
     const wb = new ExcelJS.Workbook()
     const navy = { argb: 'FF1B2A4A' }
@@ -850,141 +1132,199 @@ class QualityService {
     const borderStyle = { top: { style: 'thin', color: { argb: 'FFCCCCCC' } }, bottom: { style: 'thin', color: { argb: 'FFCCCCCC' } }, left: { style: 'thin', color: { argb: 'FFCCCCCC' } }, right: { style: 'thin', color: { argb: 'FFCCCCCC' } } }
     const goldFill = { type: 'pattern', pattern: 'solid', fgColor: gold }
 
-    const styleHeader = (row) => { row.eachCell((cell) => { cell.font = headerFont; cell.fill = headerFill; cell.border = borderStyle; cell.alignment = { vertical: 'middle' } }) }
+    const styleHeader = (row) => { row.eachCell((cell) => { cell.font = headerFont; cell.fill = headerFill; cell.border = borderStyle; cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true } }) }
     const styleLabel = (cell) => { cell.font = labelFont; cell.border = borderStyle }
     const styleCell = (cell) => { cell.font = cellFont; cell.border = borderStyle }
+    const landscapePrint = (ws) => { ws.pageSetup = { ...ws.pageSetup, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } }
 
-    /* ═══ SHEET 1: Form 1 — Header & Part Information ═══ */
-    const ws1 = wb.addWorksheet('Form 1 — Header & Parts')
-    ws1.columns = [
-      { header: 'Field', key: 'field', width: 30 },
-      { header: 'Value', key: 'value', width: 50 },
-    ]
-    styleHeader(ws1.getRow(1))
+    /* ═══ SHEET 1: Form 1 — Part Number Accountability ═══ */
+    const ws1 = wb.addWorksheet('Form 1 — Part No Accountability')
+    landscapePrint(ws1)
+    const f1Cols = [8, 42, 24, 18, 18, 16, 24, 22, 16, 14, 30, 14]
+    f1Cols.forEach((w, i) => { ws1.getColumn(i + 1).width = w })
 
-    const addField = (ws, field, value) => {
-      const row = ws.addRow({ field, value: value ?? '' })
+    const addField = (sno, field, value) => {
+      const row = ws1.addRow([sno, field, value ?? ''])
+      ws1.mergeCells(row.number, 3, row.number, 12)
       styleLabel(row.getCell(1))
-      styleCell(row.getCell(2))
+      styleLabel(row.getCell(2))
+      styleCell(row.getCell(3))
     }
 
-    addField(ws1, 'FAI Report Number', report.faiNo)
-    addField(ws1, 'Status', report.status?.replace(/_/g, ' '))
-    addField(ws1, 'Product Number', report.productNumber)
-    addField(ws1, 'Product Name', report.productName)
-    addField(ws1, 'Serial Number', report.serialNumber)
-    addField(ws1, 'Fair Identifier', report.fairIdentifier)
-    addField(ws1, 'Product Revision', report.productRevision)
-    addField(ws1, 'Drawing Number', report.drawingNumber)
-    addField(ws1, 'Drawing Revision', report.drawingRev)
-    addField(ws1, 'Cross Reference ECO', report.crossRefEco)
-    addField(ws1, 'Manufacturing Organization', report.manufacturingOrg)
-    addField(ws1, 'PO Number', report.poNumber)
-    addField(ws1, 'Detail / Assy FAI', report.detailAssyFai)
-    addField(ws1, 'Material Type', report.materialType)
-    addField(ws1, 'Customer Name', report.customerName)
-    addField(ws1, 'Reason for FAI', report.reasonForFai)
-    addField(ws1, 'Program / Project', report.programProject)
-    addField(ws1, 'Prepared By', report.preparedByName)
-    addField(ws1, 'Prepared Date', report.preparedByDate)
-    addField(ws1, 'Reviewed By', report.reviewedByName)
-    addField(ws1, 'Reviewed Date', report.reviewedByDate)
-    addField(ws1, 'Customer Approved By', report.customerApprovedName)
-    addField(ws1, 'Customer Approved Date', report.customerApprovedDate)
+    const titleRow = ws1.addRow(['', 'FORM 1 — PART NUMBER ACCOUNTABILITY'])
+    ws1.mergeCells(titleRow.number, 2, titleRow.number, 12)
+    titleRow.getCell(2).font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } }
+    titleRow.getCell(2).fill = goldFill
+    titleRow.getCell(2).alignment = { vertical: 'middle', horizontal: 'left' }
+    titleRow.height = 22
 
-    // Index Parts sub-table
+    const detailAssy = `${report.detailAssyFai === 'detail' ? '☑' : '☐'} Detail FAI    ${report.detailAssyFai === 'assy' ? '☑' : '☐'} Assembly FAI`
+    const fullPartial = `${report.fullPartialFai === 'full' ? '☑' : '☐'} Full FAI    ${report.fullPartialFai === 'partial' ? '☑' : '☐'} Partial FAI`
+    const nonconformance = report.documentedNonconformance == null
+      ? '☐ Yes    ☐ No'
+      : `${report.documentedNonconformance ? '☑' : '☐'} Yes    ${report.documentedNonconformance ? '☐' : '☑'} No`
+
+    addField('1', 'Part Number', report.productNumber)
+    addField('2', 'Part Name', report.productName)
+    addField('3', 'Serial Number', report.serialNumber)
+    addField('4', 'FAIR Identifier', report.fairIdentifier)
+    addField('5', 'Part Revision Level', report.productRevision)
+    addField('6', 'Drawing Number', report.drawingNumber)
+    addField('7', 'Drawing Revision Level', report.drawingRev)
+    addField('8', 'Additional Changes', report.crossRefEco)
+    addField('9', 'Manufacturing Process Reference', report.manufacturingProcessReference)
+    addField('10', 'Organization Name', report.manufacturingOrg)
+    addField('11', 'Supplier Code', report.supplierCode)
+    addField('12', 'Purchase Order Number', report.poNumber)
+    addField('13', 'Detail FAI / Assembly FAI', detailAssy)
+    addField('14', 'Full FAI / Partial FAI', fullPartial)
+    addField('', 'Baseline Part Number (including revision level)', report.baselinePartNumber)
+    addField('', 'Reason for Full / Partial FAI', report.reasonForFai)
+
+    ws1.addRow([])
+    const indexTitle = ws1.addRow(['', 'INDEX of part numbers or sub-assembly numbers required to make the assembly noted above.'])
+    ws1.mergeCells(indexTitle.number, 2, indexTitle.number, 12)
+    indexTitle.getCell(2).font = { bold: true, color: { argb: 'FFFFFFFF' } }
+    indexTitle.getCell(2).fill = goldFill
+
+    const idxHeader = ws1.addRow([
+      'S.No', '15. Part Number', '16. Part Name', '17. Part Type', '18. FAIR Identifier',
+      'Order No', 'Supplier Name', 'Sub Assembly', 'DC Ref', 'DC Date', 'Comments', '',
+    ])
+    styleHeader(idxHeader)
     if (report.indexParts?.length) {
-      const spacer = ws1.addRow({ field: '', value: '' })
-      const sectionRow = ws1.addRow({ field: 'INDEX OF PART NUMBERS', value: '' })
-      sectionRow.getCell(1).font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 }
-      sectionRow.getCell(1).fill = goldFill
-      sectionRow.getCell(2).fill = goldFill
-
-      const idxHeader = ws1.addRow({ field: '#', value: 'Part Number | Part Name | Serial No | FAIR ID | Comments' })
-      styleHeader(idxHeader)
-
       report.indexParts.forEach((ip) => {
-        const row = ws1.addRow({
-          field: String(ip.indexNo),
-          value: `${ip.partNumber || ''} | ${ip.partName || ''} | ${ip.serialNumber || ''} | ${ip.fairIdentifier || ''} | ${ip.comments || ''}`,
-        })
-        styleCell(row.getCell(1))
-        styleCell(row.getCell(2))
-      })
-    }
-
-    /* ═══ SHEET 2: Form 2 — Material & Process Accountability ═══ */
-    const ws2 = wb.addWorksheet('Form 2 — Material & Process')
-    ws2.columns = [
-      { header: 'Line', key: 'line', width: 8 },
-      { header: 'Material/Process Name', key: 'name', width: 28 },
-      { header: 'Spec Rev', key: 'spec', width: 18 },
-      { header: 'Supplier Name', key: 'supplier', width: 25 },
-      { header: 'Supplier Code', key: 'code', width: 15 },
-      { header: 'CoC No', key: 'coc', width: 18 },
-      { header: 'Functional Test Req', key: 'test', width: 18 },
-    ]
-    styleHeader(ws2.getRow(1))
-
-    if (report.materialProcesses?.length) {
-      report.materialProcesses.forEach((mp) => {
-        const row = ws2.addRow({
-          line: mp.lineNo,
-          name: mp.materialProcessName,
-          spec: mp.specRevNumber,
-          supplier: mp.supplierName,
-          code: mp.supplierCode,
-          coc: mp.certOfConformanceNo,
-          test: mp.functionalTestReq ? 'Yes' : 'No',
-        })
+        const subAssembly = [ip.subAssemblyCode, ip.subAssemblyName].filter(Boolean).join(' — ')
+        const row = ws1.addRow([
+          String(ip.indexNo ?? ''), ip.partNumber || '', ip.partName || '', ip.partType || '', ip.fairIdentifier || '',
+          ip.orderNo || '', ip.supplierName || '', subAssembly, ip.dcReference || '', ip.dcDate || '', ip.comments || '', '',
+        ])
         row.eachCell(styleCell)
       })
     } else {
-      ws2.addRow({ line: '', name: 'No material/process records', spec: '', supplier: '', code: '', coc: '', test: '' })
+      const row = ws1.addRow(['', 'No inward / sub-assembly records'])
+      ws1.mergeCells(row.number, 2, row.number, 12)
+      row.eachCell(styleCell)
+    }
+
+    ws1.addRow([])
+    addField('19', 'Does FAIR Contain a Documented Nonconformance(s)?', nonconformance)
+    addField('20', 'FAIR Certified By', report.preparedByName)
+    addField('21', 'Date', report.preparedByDate)
+    addField('22', 'FAIR Reviewed/Approved By', report.reviewedByName)
+    addField('23', 'Date', report.reviewedByDate)
+    addField('24', 'Customer Approval', report.customerApprovedName)
+    addField('25', 'Date', report.customerApprovedDate)
+    addField('26', 'Comments', report.comments)
+
+    /* ═══ SHEET 2: Form 2 — Product Accountability ═══ */
+    const ws2 = wb.addWorksheet('Form 2 - Product Accountability')
+    landscapePrint(ws2)
+    const f2Cols = [8, 18, 24, 18, 18, 30, 22, 18, 28, 22, 42]
+    f2Cols.forEach((w, i) => { ws2.getColumn(i + 1).width = w })
+
+    const titleRow2 = ws2.addRow(['Form 2 - Product Accountability - Materials, Special Processes, and Functional Testing'])
+    ws2.mergeCells(titleRow2.number, 1, titleRow2.number, 11)
+    titleRow2.getCell(1).font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } }
+    titleRow2.getCell(1).fill = goldFill
+    titleRow2.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' }
+    titleRow2.height = 22
+
+    const f2Header = ws2.addRow([
+      'S.No', '1. Part Number', '2. Part Name', '3. Serial Number', '4. FAIR Identifier',
+      '5. Material / Process Name', '6. Specification Number (Rev)', '7. Code', '8. Supplier',
+      '9. Customer Approval Verification', '10. Certificate of Conformance Number',
+    ])
+    styleHeader(f2Header)
+    f2Header.height = 32
+
+    if (report.materialProcesses?.length) {
+      report.materialProcesses.forEach((mp, index) => {
+        const entries = Array.isArray(mp.certificateEntries) ? mp.certificateEntries : []
+        const cocText = mp.certOfConformanceNo && entries.every((entry) => !entry || mp.certOfConformanceNo.includes(entry))
+          ? mp.certOfConformanceNo
+          : ([...new Set([mp.certOfConformanceNo, ...entries].filter(Boolean))].join(', ') || '')
+        const row = ws2.addRow([
+          String(mp.lineNo ?? ''), report.productNumber || '', report.productName || '', String(index + 1), report.fairIdentifier || '',
+          mp.materialProcessName || '', mp.specRevNumber || '', mp.supplierCode || '', mp.supplierName || '',
+          mp.customerApprovalVerification || '', cocText,
+        ])
+        row.eachCell(styleCell)
+        if (mp.certificateUrl) row.getCell(11).value = { text: cocText || mp.certificateFileName || mp.certificateUrl, hyperlink: mp.certificateUrl }
+      })
+    } else {
+      const row = ws2.addRow(['', 'No material/process records'])
+      ws2.mergeCells(row.number, 2, row.number, 11)
+      row.eachCell(styleCell)
     }
 
     /* ═══ SHEET 3: Form 3 — Characteristic Accountability ═══ */
-    const ws3 = wb.addWorksheet('Form 3 — Characteristics')
+    const ws3 = wb.addWorksheet('Form 3 - Characteristic')
     const { groups: faiGroups, serials: faiSerials } = groupFaiCharacteristics(report.characteristics)
-    ws3.columns = [
-      { header: 'Char No', key: 'charNo', width: 8 },
-      { header: 'Reference Location', key: 'location', width: 28 },
-      { header: 'Designator', key: 'designator', width: 14 },
-      { header: 'Engineering Requirement', key: 'requirement', width: 30 },
-      { header: 'Lower Tol', key: 'lower', width: 12 },
-      { header: 'Upper Tol', key: 'upper', width: 12 },
-      ...faiSerials.flatMap((serial, index) => [
-        { header: `Actual Data (${serial || '—'})`, key: `actual${index}`, width: 16 },
-        { header: `Result (${serial || '—'})`, key: `result${index}`, width: 10 },
+    const ws3Cols = [
+      { header: '1. Part Number', width: 18 },
+      { header: '2. Part Name', width: 24 },
+      { header: '3. Serial Number', width: 18 },
+      { header: '4. FAIR Identifier', width: 18 },
+      { header: '5. Char No', width: 9 },
+      { header: '6. Reference Location', width: 28 },
+      { header: '7. Characteristic Designator', width: 18 },
+      { header: '8. Requirement', width: 32 },
+      { header: 'Lower Tol', width: 12 },
+      { header: 'Upper Tol', width: 12 },
+      ...faiSerials.flatMap((serial) => [
+        { header: `9. Results Actual Data (${serial || '—'})`, width: 18 },
+        { header: `9. Results Result (${serial || '—'})`, width: 12 },
       ]),
-      { header: 'Inspection Method', key: 'method', width: 22 },
+      { header: '10. Designed/Qualified Tooling', width: 24 },
+      { header: '11. Non-Conformance Number', width: 22 },
+      { header: '12a. FAI Inspection Measuring Equipment', width: 28 },
+      { header: '12b. Inventory Number', width: 18 },
+      { header: '12c. FAI Inspector Identification', width: 24 },
     ]
-    styleHeader(ws3.getRow(1))
+    ws3Cols.forEach((c, i) => { ws3.getColumn(i + 1).width = c.width })
+
+    const titleRow3 = ws3.addRow(['Form 3 - Characteristic Accountability, Verification and Compatibility Evaluation'])
+    ws3.mergeCells(titleRow3.number, 1, titleRow3.number, ws3Cols.length)
+    titleRow3.getCell(1).font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } }
+    titleRow3.getCell(1).fill = goldFill
+    titleRow3.getCell(1).alignment = { vertical: 'middle', horizontal: 'left' }
+    titleRow3.height = 22
+
+    const f3Header = ws3.addRow(ws3Cols.map((c) => c.header))
+    styleHeader(f3Header)
+    f3Header.height = 42
+    ws3.views = [{ state: 'frozen', xSplit: 4, ySplit: 2 }]
+    landscapePrint(ws3)
+    ws3.pageSetup.printTitlesRow = '1:2'
 
     if (faiGroups.length) {
       faiGroups.forEach((group, index) => {
-        const values = {
-          charNo: index + 1,
-          location: group.referenceLocation,
-          designator: group.characteristicDesignator,
-          requirement: group.engineeringRequirement,
-          lower: group.lowerTol,
-          upper: group.upperTol,
-          method: group.inspectionMethod,
-        }
-        faiSerials.forEach((serial, serialIndex) => {
+        const serialCells = faiSerials.flatMap((serial) => {
           const row = group.rows.find((item) => (item.serialNumber || '') === serial)
-          values[`actual${serialIndex}`] = row?.actualData
-          values[`result${serialIndex}`] = row?.result
+          return [row?.actualData || '', row?.result || '']
         })
-        const row = ws3.addRow(values)
-        row.eachCell(styleCell)
+        const row = ws3.addRow([
+          report.productNumber || '', report.productName || '', String(index + 1), report.fairIdentifier || '',
+          index + 1,
+          group.referenceLocation || '',
+          group.characteristicDesignator || '',
+          group.engineeringRequirement || '',
+          group.lowerTol || '',
+          group.upperTol || '',
+          ...serialCells,
+          group.designedQualifiedTooling || '',
+          group.nonconformanceNumber || '',
+          group.inspectionMethod || '',
+          group.inventoryNumber || '',
+          group.inspectorIdentification || '',
+        ])
+        row.eachCell((cell) => { styleCell(cell); cell.alignment = { vertical: 'top', wrapText: true } })
       })
     } else {
-      ws3.addRow({ charNo: '', location: 'No characteristics recorded', designator: '', requirement: '', lower: '', upper: '', method: '' })
+      ws3.addRow(['', '', '', '', '', 'No characteristics recorded'])
     }
 
-    if (docSeries) ws3.addRow({ charNo: '', location: `Doc No: ${docSeries}` })
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     res.setHeader('Content-Disposition', `attachment; filename=FAI-Report-${report.faiNo}.xlsx`)
     await wb.xlsx.write(res)
@@ -995,9 +1335,8 @@ class QualityService {
 
   async exportFAIReportPdf(id, res) {
     const report = await this.findFAIReportById(id)
-    const docSeries = await resolveDocumentSeries('quality.fai_report')
     const PDFDocument = require('pdfkit')
-    const doc = new PDFDocument({ margin: 40, size: 'A4', bufferPages: true })
+    const doc = new PDFDocument({ margin: 40, size: 'A4', layout: 'landscape', bufferPages: true })
 
     res.setHeader('Content-Type', 'application/pdf')
     res.setHeader('Content-Disposition', `attachment; filename=FAI-Report-${report.faiNo}.pdf`)
@@ -1024,6 +1363,7 @@ class QualityService {
     }
 
     const str = (v) => (v === null || v === undefined || v === '' ? '-' : String(v))
+    const chk = (v) => (v ? '[X]' : '[ ]')
 
     const lead = (rowH, gap) => {
       if (doc.y + gap + rowH > BOTTOM) doc.addPage()
@@ -1035,7 +1375,7 @@ class QualityService {
       const labelW = opts.labelW || 130
       const valueW = W - labelW
       const padX = 5
-      const padY = 4
+      const padY = 3
       doc.fontSize(8).font('Helvetica-Bold')
       const labelH = doc.heightOfString(label, { width: labelW - padX * 2 })
       doc.font('Helvetica')
@@ -1060,8 +1400,8 @@ class QualityService {
       const valueHs = pairs.map((p) => doc.heightOfString(str(p.value), { width: colW - padX * 2, lineGap: 1 }))
       const maxLabelH = Math.max(...labelHs)
       const maxValueH = Math.max(...valueHs)
-      const labelZone = maxLabelH + 9
-      const rowH = labelZone + 3 + maxValueH + 4
+      const labelZone = maxLabelH + 6
+      const rowH = labelZone + 2 + maxValueH + 2
       const y = lead(rowH, 4)
       doc.rect(L, y, W, labelZone).fill('#F7F7F7')
       doc.moveTo(L, y + labelZone).lineTo(L + W, y + labelZone).strokeColor(border).lineWidth(0.6).stroke()
@@ -1073,30 +1413,43 @@ class QualityService {
       doc.rect(L, y, W, rowH).strokeColor(border).lineWidth(0.6).stroke()
       pairs.forEach((p, i) => {
         const x = L + i * colW
-        doc.fontSize(7).font('Helvetica-Bold').fillColor(gray).text(p.label, x + padX, y + 3, { width: colW - padX * 2, lineBreak: false })
-        doc.fontSize(8).font('Helvetica').fillColor('#222222').text(str(p.value), x + padX, y + labelZone + 3, { width: colW - padX * 2, lineGap: 1 })
+        doc.fontSize(7).font('Helvetica-Bold').fillColor(gray).text(p.label, x + padX, y + 2, { width: colW - padX * 2, lineBreak: false })
+        doc.fontSize(8).font('Helvetica').fillColor('#222222').text(str(p.value), x + padX, y + labelZone + 1, { width: colW - padX * 2, lineGap: 1 })
       })
       doc.fillColor('#000000')
       doc.y = y + rowH
     }
 
-    const tableRow = (cols, isHeader = false) => {
-      const colW = W / cols.length
-      const padX = 4
-      const padY = 3
-      doc.fontSize(7).font(isHeader ? 'Helvetica-Bold' : 'Helvetica')
-      const cellHs = cols.map((c) => doc.heightOfString(str(c), { width: colW - padX * 2, lineGap: 1 }))
+    const tableRow = (cols, isHeader = false, links = {}, opts = {}) => {
+      const pageW = doc.page.width - 80
+      const baseWidths = opts.widths?.length === cols.length ? opts.widths : Array.from({ length: cols.length }, () => 1)
+      const widthScale = pageW / baseWidths.reduce((sum, w) => sum + w, 0)
+      const colWs = baseWidths.map((w) => w * widthScale)
+      const fontSize = isHeader ? (opts.headerFontSize || opts.fontSize || 7) : (opts.fontSize || 7)
+      const padX = opts.padX ?? 4
+      const padY = opts.padY ?? 3
+      doc.fontSize(fontSize).font(isHeader ? 'Helvetica-Bold' : 'Helvetica')
+      const cellHs = cols.map((c, i) => doc.heightOfString(str(c), { width: colWs[i] - padX * 2, lineGap: 0.5 }))
       const rowH = Math.max(...cellHs) + padY * 2
-      if (doc.y + (isHeader ? rowH + 20 : rowH) > BOTTOM) doc.addPage()
+      const pageBottom = doc.page.height - 58
+      if (doc.y + (isHeader ? rowH + 20 : rowH) > pageBottom) {
+        if (opts.landscape) doc.addPage({ size: 'A4', layout: 'landscape', margin: 40 })
+        else doc.addPage()
+      }
       const y = doc.y
-      if (isHeader) doc.rect(L, y, W, rowH).fill(lightGray)
+      if (isHeader) doc.rect(40, y, pageW, rowH).fill(lightGray)
+      let x = 40
       cols.forEach((c, i) => {
-        const x = L + i * colW
-        if (i > 0) doc.moveTo(x, y).lineTo(x, y + rowH).strokeColor(border).lineWidth(0.5).stroke()
-        doc.fontSize(7).font(isHeader ? 'Helvetica-Bold' : 'Helvetica').fillColor(isHeader ? '#555555' : '#333333')
-          .text(str(c), x + padX, y + padY, { width: colW - padX * 2, lineGap: 1 })
+        const colW = colWs[i]
+        if (i > 0) doc.moveTo(x, y).lineTo(x, y + rowH).strokeColor(border).lineWidth((opts.borderWidth ?? 0.5)).stroke()
+        doc.fontSize(fontSize).font(isHeader ? 'Helvetica-Bold' : 'Helvetica').fillColor(isHeader ? '#555555' : '#333333')
+          .text(str(c), x + padX, y + padY, { width: colW - padX * 2, lineGap: 0.5 })
+        if (links[i] && !isHeader) {
+          doc.link(x + padX, y + padY, colW - padX * 2, cellHs[i], links[i])
+        }
+        x += colW
       })
-      doc.rect(L, y, W, rowH).strokeColor(border).lineWidth(0.5).stroke()
+      doc.rect(40, y, pageW, rowH).strokeColor(border).lineWidth((opts.borderWidth ?? 0.5)).stroke()
       doc.y = y + rowH
     }
 
@@ -1116,70 +1469,91 @@ class QualityService {
     doc.moveTo(L, doc.y).lineTo(L + W, doc.y).strokeColor(gold).lineWidth(1.5).stroke()
     doc.moveDown(0.4)
 
-    sectionHeader('HEADER — Part Information')
+    sectionHeader('FORM 1 — PART NUMBER ACCOUNTABILITY')
     keyValueRow([
-      { label: 'Product Number', value: report.productNumber },
-      { label: 'Product Name', value: report.productName },
-      { label: 'Serial Number', value: report.serialNumber },
+      { label: '1. Part Number', value: report.productNumber },
+      { label: '2. Part Name', value: report.productName },
+      { label: '3. Serial Number', value: report.serialNumber },
     ])
     keyValueRow([
-      { label: 'Drawing Number', value: report.drawingNumber },
-      { label: 'Drawing Rev', value: report.drawingRev },
-      { label: 'Product Revision', value: report.productRevision },
+      { label: '4. FAIR Identifier', value: report.fairIdentifier },
+      { label: '5. Part Revision Level', value: report.productRevision },
+      { label: '6. Drawing Number', value: report.drawingNumber },
     ])
     keyValueRow([
-      { label: 'Fair Identifier', value: report.fairIdentifier },
-      { label: 'PO Number', value: report.poNumber },
-      { label: 'Material Type', value: report.materialType },
+      { label: '7. Drawing Revision Level', value: report.drawingRev },
+      { label: '8. Additional Changes', value: report.crossRefEco },
+      { label: '9. Manufacturing Process Reference', value: report.manufacturingProcessReference },
     ])
     keyValueRow([
-      { label: 'Manufacturing Org', value: report.manufacturingOrg },
-      { label: 'Cross Ref ECO', value: report.crossRefEco },
-      { label: 'Detail/Assy FAI', value: report.detailAssyFai },
+      { label: '10. Organization Name', value: report.manufacturingOrg },
+      { label: '11. Supplier Code', value: report.supplierCode },
+      { label: '12. Purchase Order Number', value: report.poNumber },
     ])
-    fieldRow('Reason for FAI', report.reasonForFai, { labelW: 110 })
-    fieldRow('Program / Project', report.programProject, { labelW: 110 })
+    keyValueRow([
+      { label: '13. FAI Type', value: `${chk(report.detailAssyFai === 'detail')} Detail FAI    ${chk(report.detailAssyFai === 'assy')} Assembly FAI` },
+      { label: '14. FAI Scope', value: `${chk(report.fullPartialFai === 'full')} Full FAI    ${chk(report.fullPartialFai === 'partial')} Partial FAI` },
+    ])
+    fieldRow('Baseline Part Number (including revision level)', report.baselinePartNumber, { labelW: 200 })
+    fieldRow('Reason for Full / Partial FAI', report.reasonForFai, { labelW: 200 })
     doc.moveDown(0.3)
 
-    keyValueRow([
-      { label: 'Prepared By', value: report.preparedByName },
-      { label: 'Prepared Date', value: report.preparedByDate },
-    ])
-    keyValueRow([
-      { label: 'Reviewed By', value: report.reviewedByName },
-      { label: 'Reviewed Date', value: report.reviewedByDate },
-    ])
-    keyValueRow([
-      { label: 'Customer Approved By', value: report.customerApprovedName },
-      { label: 'Customer Approved Date', value: report.customerApprovedDate },
-    ])
-    doc.moveDown(0.5)
-
     /* Index of Parts */
-    sectionHeader('INDEX OF PART NUMBERS')
+    sectionHeader('INDEX of part numbers or sub-assembly numbers required to make the assembly noted above.')
     if (report.indexParts?.length) {
-      tableRow(['#', 'Part Number', 'Part Name', 'Serial No', 'FAIR ID', 'Comments'], true)
+      tableRow(['S.No', '15. Part Number', '16. Part Name', '17. Part Type', '18. FAIR Identifier', 'Order No', 'Supplier Name', 'Sub Assembly', 'DC Ref', 'DC Date', 'Comments'], true)
       report.indexParts.forEach((ip) => tableRow([
-        String(ip.indexNo), ip.partNumber || '-', ip.partName || '-', ip.serialNumber || '-', ip.fairIdentifier || '-', (ip.comments || '-').substring(0, 40),
+        String(ip.indexNo), ip.partNumber || '-', ip.partName || '-', ip.partType || '-', ip.fairIdentifier || '-', ip.orderNo || '-', ip.supplierName || '-',
+        [ip.subAssemblyCode, ip.subAssemblyName].filter(Boolean).join(' - ') || '-', ip.dcReference || '-', ip.dcDate || '-', (ip.comments || '-').substring(0, 30),
       ]))
     } else {
-      doc.fontSize(8).font('Helvetica-Oblique').fillColor(gray).text('No index parts added.', L, doc.y).fillColor('#000')
+      doc.fontSize(8).font('Helvetica-Oblique').fillColor(gray).text('No inward / sub-assembly records.', L, doc.y).fillColor('#000')
       doc.moveDown(0.3)
     }
+    doc.moveDown(0.4)
+
+    keyValueRow([
+      { label: '19. Does FAIR Contain a Documented Nonconformance(s)?', value: report.documentedNonconformance == null ? '-' : (report.documentedNonconformance ? `${chk(true)} Yes    ${chk(false)} No` : `${chk(false)} Yes    ${chk(true)} No`) },
+    ])
+    keyValueRow([
+      { label: '20. FAIR Certified By', value: report.preparedByName },
+      { label: '21. Date', value: report.preparedByDate },
+    ])
+    keyValueRow([
+      { label: '22. FAIR Reviewed/Approved By', value: report.reviewedByName },
+      { label: '23. Date', value: report.reviewedByDate },
+    ])
+    keyValueRow([
+      { label: '24. Customer Approval', value: report.customerApprovedName },
+      { label: '25. Date', value: report.customerApprovedDate },
+    ])
+    fieldRow('26. Comments', report.comments, { labelW: 110 })
     doc.moveDown(0.5)
 
     /* ═══ PAGE 2 — FORM 2: Material & Process ═══ */
     doc.addPage()
     doc.rect(L, 40, W, 24).fill(navy)
-    doc.fontSize(10).font('Helvetica-Bold').fillColor('#FFFFFF').text('FORM 2 — Material & Process Accountability', L + 8, 46, { width: W - 16 })
+    doc.fontSize(10).font('Helvetica-Bold').fillColor('#FFFFFF').text('Form 2 - Product Accountability - Materials, Special Processes, and Functional Testing', L + 8, 46, { width: W - 16 })
     doc.fillColor('#000000')
     doc.y = 70
 
     if (report.materialProcesses?.length) {
-      tableRow(['Line', 'Material/Process', 'Spec Rev', 'Supplier', 'Code', 'CoC No', 'Func Test'], true)
-      report.materialProcesses.forEach((mp) => tableRow([
-        String(mp.lineNo), mp.materialProcessName || '-', mp.specRevNumber || '-', mp.supplierName || '-', mp.supplierCode || '-', mp.certOfConformanceNo || '-', mp.functionalTestReq ? 'Yes' : 'No',
-      ]))
+      tableRow([
+        'S.No', '1. Part Number', '2. Part Name', '3. Serial Number', '4. FAIR Identifier',
+        '5. Material / Process Name', '6. Specification Number (Rev)', '7. Code', '8. Supplier',
+        '9. Customer Approval Verification', '10. Certificate of Conformance Number',
+      ], true)
+      report.materialProcesses.forEach((mp, index) => {
+        const entries = Array.isArray(mp.certificateEntries) ? mp.certificateEntries : []
+        const cocText = mp.certOfConformanceNo && entries.every((entry) => !entry || mp.certOfConformanceNo.includes(entry))
+          ? mp.certOfConformanceNo
+          : ([...new Set([mp.certOfConformanceNo, ...entries].filter(Boolean))].join(', ') || '-')
+        tableRow([
+          String(mp.lineNo), report.productNumber || '-', report.productName || '-', String(index + 1), report.fairIdentifier || '-',
+          mp.materialProcessName || '-', mp.specRevNumber || '-', mp.supplierCode || '-', mp.supplierName || '-',
+          mp.customerApprovalVerification || '-', cocText,
+        ], false, mp.certificateUrl ? { 10: mp.certificateUrl } : {})
+      })
     } else {
       doc.fontSize(8).font('Helvetica-Oblique').fillColor(gray).text('No material/process records.', L, doc.y).fillColor('#000')
       doc.moveDown(0.3)
@@ -1188,27 +1562,40 @@ class QualityService {
 
     /* ═══ PAGE 3 — FORM 3: Characteristics ═══ */
     doc.addPage()
-    doc.rect(L, 40, W, 24).fill(navy)
-    doc.fontSize(10).font('Helvetica-Bold').fillColor('#FFFFFF').text('FORM 3 — Characteristic Accountability', L + 8, 46, { width: W - 16 })
+    const f3PageW = W
+    doc.rect(L, 40, f3PageW, 24).fill(navy)
+    doc.fontSize(10).font('Helvetica-Bold').fillColor('#FFFFFF').text('Form 3 - Characteristic Accountability, Verification and Compatibility Evaluation', L + 8, 46, { width: f3PageW - 16 })
     doc.fillColor('#000000')
     doc.y = 70
 
     const { groups: pdfFaiGroups, serials: pdfFaiSerials } = groupFaiCharacteristics(report.characteristics)
     if (pdfFaiGroups.length) {
-      tableRow([
-        'Char No', 'Reference / Location', 'Designator', 'Engineering Req', 'Lower Tol', 'Upper Tol',
+      const f3Cols = [
+        '1. Part Number', '2. Part Name', '3. Serial Number', '4. FAIR Identifier',
+        '5. Char No', '6. Reference Location', '7. Characteristic Designator', '8. Requirement',
+        'Lower Tol', 'Upper Tol',
         ...pdfFaiSerials.flatMap((serial) => [
-          `Actual Data (${serial || '—'})`,
-          `Result (${serial || '—'})`,
+          `9. Results\nActual Data (${serial || '—'})`,
+          `9. Results\nResult (${serial || '—'})`,
         ]),
-        'Method',
-      ], true)
+        '10. Designed/Qualified Tooling', '11. Non-Conformance Number',
+        '12a. FAI Inspection Measuring Equipment', '12b. Inventory Number', '12c. FAI Inspector Identification',
+      ]
+      const f3Widths = [
+        42, 54, 28, 40, 26, 40, 54, 50, 22, 22,
+        ...pdfFaiSerials.flatMap(() => [40, 32]),
+        44, 40, 52, 34, 44,
+      ]
+      const f3FontSize = f3Cols.length <= 17 ? 6.5 : f3Cols.length <= 21 ? 6 : f3Cols.length <= 25 ? 5.5 : 5
+      const f3TableOpts = { widths: f3Widths, fontSize: f3FontSize, headerFontSize: f3FontSize - 0.5, padX: 2.5, padY: 2.5, borderWidth: 0.35 }
+      tableRow(f3Cols, true, {}, f3TableOpts)
       pdfFaiGroups.forEach((group, index) => {
         const serialCells = pdfFaiSerials.flatMap((serial) => {
           const row = group.rows.find((item) => (item.serialNumber || '') === serial)
           return [row?.actualData || '-', row?.result || '-']
         })
         tableRow([
+          report.productNumber || '-', report.productName || '-', String(index + 1), report.fairIdentifier || '-',
           String(index + 1),
           (group.referenceLocation || '-').substring(0, 25),
           group.characteristicDesignator || '-',
@@ -1216,23 +1603,16 @@ class QualityService {
           group.lowerTol || '-',
           group.upperTol || '-',
           ...serialCells,
-          (group.inspectionMethod || '-').substring(0, 20),
-        ])
+          group.designedQualifiedTooling || '-',
+          group.nonconformanceNumber || '-',
+          group.inspectionMethod || '-',
+          group.inventoryNumber || '-',
+          group.inspectorIdentification || '-',
+        ], false, {}, f3TableOpts)
       })
     } else {
       doc.fontSize(8).font('Helvetica-Oblique').fillColor(gray).text('No characteristics recorded.', L, doc.y).fillColor('#000')
       doc.moveDown(0.3)
-    }
-
-    /* ── FOOTER ── */
-    const totalPages = doc.bufferedPageRange().count
-    for (let i = 0; i < totalPages; i++) {
-      doc.switchToPage(i)
-      doc.moveTo(L, doc.page.height - 38).lineTo(L + W, doc.page.height - 38).strokeColor(gold).lineWidth(0.5).stroke()
-      doc.fontSize(7).font('Helvetica').fillColor(gray)
-      if (docSeries) doc.text(`Doc No: ${docSeries}`, L, doc.page.height - 63, { width: W, align: 'center', lineBreak: false })
-      doc.text(`FAI-Report ${report.faiNo}  |  Page ${i + 1} of ${totalPages}`, L, doc.page.height - 52, { width: W, align: 'center', lineBreak: false })
-      doc.fillColor('#000000')
     }
 
     doc.end()

@@ -7,6 +7,7 @@ router.use(internalAuth)
 
 router.get('/storage-config/active', internalController.getActiveStorageConfig)
 router.get('/check-permission', internalController.checkPermission)
+router.get('/users/assignable', internalController.findAssignableUsers)
 router.get('/users/:id', internalController.findUserById)
 router.post('/activity-logs', internalController.createActivityLogs)
 

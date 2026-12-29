@@ -584,7 +584,8 @@ class MaterialController {
       const rows = await MaterialRequirement.findAll({
         attributes: [
           'id', 'mrNumber', 'componentPartNo', 'componentPartName', 'quantityRequired',
-          'quantityTotal', 'unit', 'productPartNo', 'productPartName', 'workOrderBatchNumber', 'batchNumber',
+          'quantityTotal', 'issuedQuantity', 'status',
+          'unit', 'productPartNo', 'productPartName', 'workOrderBatchNumber', 'batchNumber',
           'subAssemblyId', 'subAssemblyCode', 'subAssemblyName', 'subAssemblyBreakdown', 'createdAt',
         ],
         order: [['createdAt', 'DESC']],

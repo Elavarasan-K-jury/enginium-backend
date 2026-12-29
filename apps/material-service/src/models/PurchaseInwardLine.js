@@ -28,6 +28,10 @@ PurchaseInwardLine.init(
     make: { type: DataTypes.STRING(200), allowNull: true },
     manufacturer: { type: DataTypes.STRING(200), allowNull: true },
     heatCode: { type: DataTypes.STRING(100), allowNull: true, field: 'heat_code' },
+    certificateNo: { type: DataTypes.STRING(255), allowNull: true, field: 'certificate_no' },
+    certificateUrl: { type: DataTypes.STRING(500), allowNull: true, field: 'certificate_url' },
+    certificateFileName: { type: DataTypes.STRING(255), allowNull: true, field: 'certificate_file_name' },
+    certificateEntries: { type: DataTypes.JSONB, allowNull: true, defaultValue: [], field: 'certificate_entries' },
   },
   { sequelize, tableName: 'purchase_inward_lines', paranoid: true }
 )

@@ -30,6 +30,8 @@ ProcessDetail.init(
     programNumber: { type: DataTypes.STRING(100), allowNull: true, field: 'program_number' },
     setupTime: { type: DataTypes.STRING(50), allowNull: true, field: 'setup_time' },
     machineTime: { type: DataTypes.STRING(50), allowNull: true, field: 'machine_time' },
+    standardSetupMinutes: { type: DataTypes.DECIMAL(15, 4), allowNull: true, field: 'standard_setup_minutes' },
+    standardCycleMinutes: { type: DataTypes.DECIMAL(15, 4), allowNull: true, field: 'standard_cycle_minutes' },
     isFinalInspection: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'is_final_inspection' },
   },
   { sequelize, tableName: 'process_details', paranoid: true }
