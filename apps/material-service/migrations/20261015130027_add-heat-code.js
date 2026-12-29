@@ -24,15 +24,21 @@
 module.exports = {
   async up(queryInterface, Sequelize) {
     // Create column "heat_code" on table "purchase_inward_lines"
-    await queryInterface.addColumn('purchase_inward_lines', 'heat_code', {
-      type: Sequelize.STRING(100),
-      allowNull: true,          // set false + defaultValue if the column must be mandatory
-    });
+    const inwardColumns = await queryInterface.describeTable('purchase_inward_lines')
+    if (!inwardColumns.heat_code) {
+      await queryInterface.addColumn('purchase_inward_lines', 'heat_code', {
+        type: Sequelize.STRING(100),
+        allowNull: true,          // set false + defaultValue if the column must be mandatory
+      });
+    }
     // Create column "heat_code" on table "material_issues"
-    await queryInterface.addColumn('material_issues', 'heat_code', {
-      type: Sequelize.STRING(100),
-      allowNull: true,
-    });
+    const issueColumns = await queryInterface.describeTable('material_issues')
+    if (!issueColumns.heat_code) {
+      await queryInterface.addColumn('material_issues', 'heat_code', {
+        type: Sequelize.STRING(100),
+        allowNull: true,
+      });
+    }
   },
 
   async down(queryInterface, Sequelize) {

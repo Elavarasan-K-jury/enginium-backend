@@ -452,3 +452,51 @@ Any new service **must** follow these rules when consuming data owned by another
 | **Use shared `requirePermission` for auth** | Import from `@aerospace/shared-utils` — never duplicate locally |
 
 See `packages/shared-utils/README.md` → "Consuming Another Service's Data" for the full pattern and storage-config reference implementation.
+
+
+1. Create the database (Docker)
+# verify container is up on 5433
+docker ps --filter name=aerospace-postgres
+
+# create the DB (same Postgres container, separate database)
+docker exec aerospace-postgres psql -U postgres -c "CREATE DATABASE aerospace_enginium_erp;"
+
+# verify
+docker exec aerospace-postgres psql -U postgres -tAc "SELECT datname FROM pg_database WHERE datname='aerospace_enginium_erp';"
+2. Run migrations
+cd /Users/user-1/Projects/Enginium/enginium-backend
+npm install
+npm run migrate                 # all 12 services
+npm run migrate:status          # should show pending (0) for every service
+3. Seed initial data
+npm run seed:initial
+4. Verify what's in the DB
+docker exec aerospace-postgres psql -U postgres -d aerospace_enginium_erp -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';"
+docker exec aerospace-postgres psql -U postgres -d aerospace_enginium_erp -tAc "SELECT count(*) FROM users; SELECT count(*) FROM roles; SELECT count(*) FROM permissions;"
+Manual (non-Docker) equivalents
+# interactive psql against the Docker Postgres
+docker exec -it aerospace-postgres psql -U postgres
+  CREATE DATABASE aerospace_enginium_erp;
+  \c aerospace_enginium_erp
+  \dt
+
+# or from host psql (password: postgres)
+psql -h localhost -p 5433 -U postgres -c "CREATE DATABASE aerospace_enginium_erp;"
+psql -h localhost -p 5433 -U postgres -d aerospace_enginium_erp -c "\dt"
+
+# if using a local Postgres instead of Docker: set in .env
+# DB_PORT=5432  DB_NAME=aerospace_erp
+createdb -h localhost -p 5432 -U postgres aerospace_erp
+npm run migrate && npm run seed:initial
+Run the app
+# stop old Aerospace stack first (uses same ports)
+npx pm2 delete all
+lsof -ti:3000 | xargs kill
+
+cd /Users/user-1/Projects/Enginium/enginium-backend
+npx pm2 start ecosystem.config.js      # all services, ports 4000-4013
+npx pm2 logs
+
+cd ../enginium-frontend
+npm run dev                            # http://localhost:3000
+Manual alternative to PM2 (separate terminal per service): npm run dev:gateway, npm run dev:auth, npm run dev:material, npm run dev:sales, npm run dev:engineering, npm run dev:production, npm run dev:maintenance, npm run dev:quality, npm run dev:settings, npm run dev:training, npm run dev:notification, npm run dev:file, npm run dev:design.
