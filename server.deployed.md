@@ -24,8 +24,8 @@ This document describes the isolated Enginium trial deployment on the shared ser
 | Item | Value |
 |---|---|
 | Server IP | `103.102.234.246` |
-| Frontend URL | `https://enginium.jurysoft.com` |
-| API URL | `https://api.enginium.jurysoft.com` |
+| Frontend URL | `https://enginium.drishtam.com` |
+| API URL | `https://api.enginium.drishtam.com` |
 | Enginium root | `/root/Enginium` |
 | Backend repo | `/root/Enginium/backend` |
 | Frontend repo | `/root/Enginium/frontend` |
@@ -136,8 +136,8 @@ The container uses `restart: unless-stopped`.
 
 Apache routes the public domains to the loopback-bound apps:
 
-- `enginium.jurysoft.com` -> `http://127.0.0.1:3200/`
-- `api.enginium.jurysoft.com` -> `http://127.0.0.1:5200/`
+- `enginium.drishtam.com` -> `http://127.0.0.1:3200/`
+- `api.enginium.drishtam.com` -> `http://127.0.0.1:5200/`
 
 Repo reference templates are in `deploy/enginium/apache/`. The server vhosts have been updated by Certbot with SSL settings, so do not blindly copy the repo templates over `/etc/apache2/sites-available/enginium*.conf`.
 
@@ -165,6 +165,100 @@ sudo systemctl status certbot.timer
 
 A `ServerName` warning from `apache2ctl -S` caused by other existing vhosts is not necessarily an Enginium failure; verify the specific `enginium` vhosts and HTTP response.
 
+### Moving the Public Domain
+
+The trial originally used `enginium.jurysoft.com` and `api.enginium.jurysoft.com` and was moved to `enginium.drishtam.com` and `api.enginium.drishtam.com`. Use this sequence whenever the public domain changes.
+
+1. Add DNS records for both hostnames:
+
+   | Type | Name | Value |
+   |---|---|---|
+   | A | `enginium` (in zone `drishtam.com`) | `103.102.234.246` |
+   | A | `api.enginium` (in zone `drishtam.com`) | `103.102.234.246` |
+
+   Verify propagation before running Certbot:
+
+   ```bash
+   dig +short enginium.drishtam.com
+   dig +short api.enginium.drishtam.com
+   ```
+
+   Both must return `103.102.234.246`. Do not use a wildcard or CNAME to an old domain.
+
+2. Deploy temporary HTTP-only vhosts for the new names while keeping the old vhosts active until the new certificate works:
+
+   ```bash
+   cd /root/Enginium/backend
+   sudo cp deploy/enginium/apache/enginium.conf /etc/apache2/sites-available/enginium-drishtam.conf
+   sudo cp deploy/enginium/apache/enginium-api.conf /etc/apache2/sites-available/enginium-api-drishtam.conf
+   sudo a2ensite enginium-drishtam enginium-api-drishtam
+   sudo apache2ctl -t
+   sudo systemctl reload apache2
+
+   curl -I http://enginium.drishtam.com
+   curl -sS http://api.enginium.drishtam.com/api/v1/health
+   ```
+
+3. Issue the new certificate and let Certbot update the new vhosts:
+
+   ```bash
+   sudo certbot --apache -d enginium.drishtam.com -d api.enginium.drishtam.com
+   sudo apache2ctl -t
+   sudo systemctl reload apache2
+   sudo certbot certificates
+
+   curl -I https://enginium.drishtam.com
+   curl -sS https://api.enginium.drishtam.com/api/v1/health
+   ```
+
+   If Certbot prompts for redirect handling, choose the option that redirects HTTP to HTTPS. Check `/etc/apache2/sites-available/enginium-drishtam.conf` and `enginium-api-drishtam.conf` to confirm each vhost points to its own upstream (`3200` for frontend and `5200` for API).
+
+4. Update backend runtime URLs in `/root/Enginium/backend/.env`:
+
+   ```dotenv
+   GATEWAY_URL=https://api.enginium.drishtam.com
+   FRONTEND_URL=https://enginium.drishtam.com
+   ```
+
+   Restart the backend so notification/file links use the new URLs:
+
+   ```bash
+   bash /root/Enginium/backend/deploy/enginium/start-backend.sh
+   ```
+
+5. Update the frontend build URL in `/root/Enginium/frontend/.env.production` and rebuild:
+
+   ```dotenv
+   NEXT_PUBLIC_API_URL=https://api.enginium.drishtam.com/api/v1
+   ```
+
+   ```bash
+   cd /root/Enginium/frontend
+   npm run build
+   /root/Enginium/backend/deploy/enginium/bin/pm2-enginium restart enginium-frontend --update-env
+   /root/Enginium/backend/deploy/enginium/bin/pm2-enginium save
+   ```
+
+6. After the new HTTPS frontend and API are verified, disable the old vhosts. Keep the old certificate until rollback is no longer needed:
+
+   ```bash
+   sudo a2dissite enginium enginium-api
+   sudo apache2ctl -t
+   sudo systemctl reload apache2
+   ```
+
+   To remove the old certificate later, list certificates with `sudo certbot certificates` and run `sudo certbot delete --cert-name <old-cert-name>` only after confirming the new domains are healthy and nobody needs the old domain.
+
+7. Final checks:
+
+   ```bash
+   curl -I https://enginium.drishtam.com
+   curl -sS https://api.enginium.drishtam.com/api/v1/health
+   /root/Enginium/backend/deploy/enginium/bin/pm2-enginium list
+   ```
+
+   Then log in at `https://enginium.drishtam.com`, confirm API calls go to `https://api.enginium.drishtam.com`, and check Administration > Users shows the System Administrator account.
+
 ## 6. Environment Files
 
 ### Backend
@@ -174,7 +268,7 @@ Template: `deploy/enginium/backend.env.example`. On the server, the active file 
 Important groups in the backend env:
 
 - DB: `DB_HOST=127.0.0.1`, `DB_PORT=5432`, `DB_NAME=enginium_trial`, `DB_USER=enginium_app`, unique `DB_PASSWORD`.
-- URLs: `GATEWAY_URL=https://api.enginium.jurysoft.com`, `FRONTEND_URL=https://enginium.jurysoft.com`, internal service URLs on `127.0.0.1`.
+- URLs: `GATEWAY_URL=https://api.enginium.drishtam.com`, `FRONTEND_URL=https://enginium.drishtam.com`, internal service URLs on `127.0.0.1`.
 - Ports: gateway `5200`; services `5201`, `5203-5213`.
 - Runtime: `BIND_HOST=127.0.0.1`, `NODE_ENV=production`.
 - Security: unique `JWT_SECRET`, `INTERNAL_API_KEY`, 64-hex-character `ENCRYPTION_KEY`.
@@ -203,7 +297,7 @@ bash /root/Enginium/backend/deploy/enginium/start-backend.sh
 Template: `deploy/enginium/frontend.env.production.example`. Active file: `/root/Enginium/frontend/.env.production`.
 
 ```dotenv
-NEXT_PUBLIC_API_URL=https://api.enginium.jurysoft.com/api/v1
+NEXT_PUBLIC_API_URL=https://api.enginium.drishtam.com/api/v1
 MC_PROXY_TARGET=http://127.0.0.1:5200
 ```
 
@@ -350,7 +444,7 @@ sudo apache2ctl -t
 sudo systemctl reload apache2
 ```
 
-SSL: `sudo certbot --apache -d enginium.jurysoft.com -d api.enginium.jurysoft.com`. Do not re-run this on an already-working cert unless renewing or changing domains. Do not overwrite server vhost files that already contain Certbot's SSL blocks with the repo HTTP templates.
+SSL: `sudo certbot --apache -d enginium.drishtam.com -d api.enginium.drishtam.com`. Do not re-run this on an already-working cert unless renewing or changing domains. Do not overwrite server vhost files that already contain Certbot's SSL blocks with the repo HTTP templates.
 
 ## 8. Routine Backend Deployment
 
@@ -469,17 +563,17 @@ After any deploy:
 /root/Enginium/backend/deploy/enginium/bin/pm2-enginium list
 
 # Public frontend
-curl -sS -o /dev/null -w 'frontend HTTP %{http_code}\n' https://enginium.jurysoft.com
+curl -sS -o /dev/null -w 'frontend HTTP %{http_code}\n' https://enginium.drishtam.com
 
 # Public API health
-curl -sS https://api.enginium.jurysoft.com/api/v1/health
+curl -sS https://api.enginium.drishtam.com/api/v1/health
 
 # Local listeners
 curl -sS -o /dev/null -w 'frontend-local HTTP %{http_code}\n' http://127.0.0.1:3200
 curl -sS -o /dev/null -w 'gateway-local HTTP %{http_code}\n' http://127.0.0.1:5200/api/v1/health
 ```
 
-Then log in through `https://enginium.jurysoft.com` with the admin account to verify the auth flow end to end.
+Then log in through `https://enginium.drishtam.com` with the admin account to verify the auth flow end to end.
 
 Expected behavior:
 
