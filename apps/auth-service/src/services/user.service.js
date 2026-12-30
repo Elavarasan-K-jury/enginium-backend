@@ -45,19 +45,6 @@ class UserService {
     const limit = parseInt(query.limit, 10) || 20
     const offset = (page - 1) * limit
 
-    const systemAdminRole = await Role.findOne({ where: { slug: 'system-admin' } })
-    if (systemAdminRole) {
-      const existingRoleFilter = where.roleId
-      if (existingRoleFilter) {
-        if (existingRoleFilter === systemAdminRole.id) {
-          return { users: [], total: 0, page, limit }
-        }
-        where.roleId = { [Op.and]: [existingRoleFilter, { [Op.ne]: systemAdminRole.id }] }
-      } else {
-        where.roleId = { [Op.ne]: systemAdminRole.id }
-      }
-    }
-
     const { rows, count } = await User.findAndCountAll({
       where,
       include: [
