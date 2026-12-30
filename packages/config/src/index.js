@@ -75,8 +75,23 @@ if (rawMultiLevelOrg && !['true', 'false'].includes(rawMultiLevelOrg)) {
 if (nodeEnv === 'production' && !rawMultiLevelOrg) {
   throw new Error('[config] MULTI_LEVEL_ORG must be explicitly set to "true" or "false" in production.')
 }
+const moduleFlag = (key) => {
+  const raw = process.env[key] == null ? '' : String(process.env[key]).trim().toLowerCase()
+  if (raw && !['true', 'false'].includes(raw)) {
+    throw new Error(`[config] ${key} must be either "true" or "false".`)
+  }
+  return raw === '' ? true : raw === 'true'
+}
 const features = {
   multiLevelOrg: rawMultiLevelOrg === '' ? true : rawMultiLevelOrg === 'true',
+  designDevelopment: moduleFlag('MODULE_DESIGN_DEVELOPMENT'),
+  engineeringDrawings: moduleFlag('MODULE_ENGINEERING_DRAWINGS'),
+  productionDepartmentProcessSteps: moduleFlag('MODULE_PRODUCTION_DEPARTMENT_PROCESS_STEPS'),
+  productionManpowerEfficiency: moduleFlag('MODULE_PRODUCTION_MANPOWER_EFFICIENCY'),
+  qualityInspectionMovement: moduleFlag('MODULE_QUALITY_INSPECTION_MOVEMENT'),
+  adminTatAlerts: moduleFlag('MODULE_ADMIN_TAT_ALERTS'),
+  adminActivityLogs: moduleFlag('MODULE_ADMIN_ACTIVITY_LOGS'),
+  settingsTatReminders: moduleFlag('MODULE_SETTINGS_TAT_REMINDERS'),
 }
 
 const licenseGuard = {

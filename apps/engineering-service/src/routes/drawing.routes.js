@@ -2,8 +2,20 @@ const { Router } = require('express')
 const { drawingController } = require('../controllers')
 const { authenticate, requirePermission, validateZod } = require('../middleware')
 const { CreateDrawingFolderInput, UpdateDrawingFolderInput, CreateDrawingInput, UpdateDrawingInput } = require('../schemas')
+const { config } = require('../config')
 
 const router = Router()
+router.use((req, res, next) => {
+  if (config.features?.engineeringDrawings === false) {
+    res.status(404).json({
+      success: false,
+      code: 'MODULE_DISABLED',
+      message: 'This module is not enabled for this installation.',
+    })
+    return
+  }
+  next()
+})
 router.use(authenticate)
 
 router.get('/tree', requirePermission('ENGINEERING_DRAWING_VIEW'), drawingController.folderTree)

@@ -1,5 +1,15 @@
 const { Role, Permission, RolePermission, User } = require('../models')
 const { AppError, NotFoundError, getRedisClient } = require('@aerospace/shared-utils')
+const { isFeaturePermissionHidden, filterVisiblePermissions } = require('../utils/feature-permissions')
+
+function sanitizeRole(role) {
+  if (!role) return role
+  const data = typeof role.toJSON === 'function' ? role.toJSON() : role
+  if (Array.isArray(data.permissions)) {
+    data.permissions = filterVisiblePermissions(data.permissions)
+  }
+  return data
+}
 
 async function invalidateRolePermsCache() {
   try {
@@ -17,13 +27,14 @@ async function invalidateRolePermsCache() {
 
 class RoleService {
   async findAll() {
-    return Role.findAll({
+    const roles = await Role.findAll({
       order: [['createdAt', 'DESC']],
       include: [
         { association: 'department', attributes: ['id', 'name', 'slug'] },
         { association: 'permissions', attributes: ['id', 'name', 'slug', 'module'], through: { attributes: [] } },
       ],
     })
+    return roles.map(sanitizeRole)
   }
 
   async findById(id) {
@@ -34,7 +45,7 @@ class RoleService {
       ],
     })
     if (!role) throw new NotFoundError('Role')
-    return role
+    return sanitizeRole(role)
   }
 
   async create(data) {
@@ -69,7 +80,16 @@ class RoleService {
     })
 
     if (data.permissionIds) {
-      const permissions = await Permission.findAll({ where: { id: data.permissionIds } })
+      const requestedIds = [...data.permissionIds]
+      const existing = await RolePermission.findAll({
+        where: { roleId: id },
+        include: [{ association: 'permission', attributes: ['id', 'slug'] }],
+      })
+      const hiddenIds = existing
+        .filter((rp) => rp.permission && isFeaturePermissionHidden(rp.permission.slug))
+        .map((rp) => rp.permissionId)
+      const mergedIds = [...new Set([...requestedIds, ...hiddenIds.filter((pid) => !requestedIds.includes(pid))])]
+      const permissions = await Permission.findAll({ where: { id: mergedIds } })
       await role.setPermissions(permissions)
       await invalidateRolePermsCache()
     }

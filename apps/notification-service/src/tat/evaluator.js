@@ -4,6 +4,7 @@ const { Op } = require('sequelize')
 const { sequelize, TatReminderRule, TatReminderEvent, TatReminderRun } = require('../models')
 const { dispatch } = require('../services/notification.service')
 const { sendLoggedDirectEmail } = require('../services/emailService')
+const { config } = require('../config')
 const { getSource, fetchCandidates, fetchRecordStates } = require('./sources')
 const { resolveRecipients } = require('./recipients')
 const { baseDedupeKey, eventBaseKey, selectDedupeKey } = require('./dedupe')
@@ -421,6 +422,10 @@ async function releaseLock(connection) {
 }
 
 async function runTatEvaluation({ triggeredBy = 'scheduler', ruleId = null } = {}) {
+  const features = config.features || {}
+  if (features.adminTatAlerts === false && features.settingsTatReminders === false) {
+    return { skipped: true, reason: 'TAT modules are disabled' }
+  }
   const lock = await acquireLock()
   if (!lock.acquired) return { skipped: true, reason: 'another TAT run is in progress' }
 

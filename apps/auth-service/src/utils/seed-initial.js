@@ -198,14 +198,18 @@ async function seed() {
   if (process.env.NODE_ENV === 'production' && !initialAdminPassword) {
     throw new Error('INITIAL_ADMIN_PASSWORD must be set before seeding production')
   }
+  const adminEmail = (process.env.INITIAL_ADMIN_EMAIL || 'sanjay.m@jurysoft.com').trim().toLowerCase()
+  const isDefaultAdmin = adminEmail === 'sanjay.m@jurysoft.com'
+  const adminFirstName = process.env.INITIAL_ADMIN_FIRST_NAME || (isDefaultAdmin ? 'Sanjay' : 'System')
+  const adminLastName = process.env.INITIAL_ADMIN_LAST_NAME || (isDefaultAdmin ? 'M' : 'Administrator')
   const superAdminPassword = await hashPassword(initialAdminPassword || 'SuperAdmin@123')
   await User.findOrCreate({
-    where: { email: 'sanjay.m@jurysoft.com' },
+    where: { email: adminEmail },
     defaults: {
-      email: 'sanjay.m@jurysoft.com',
+      email: adminEmail,
       passwordHash: superAdminPassword,
-      firstName: 'Sanjay',
-      lastName: 'M',
+      firstName: adminFirstName,
+      lastName: adminLastName,
       employeeCode: 'SA-001',
       departmentId: adminDept.id,
       roleId: superAdminRole.id,
@@ -216,32 +220,39 @@ async function seed() {
     },
   })
 
-  const samplePassword = await hashPassword('Temp@123456')
-  const SAMPLE_USERS = [
-    { email: 'alice@aerospace.com', firstName: 'Alice', lastName: 'Johnson', employeeCode: 'ENG-001', departmentSlug: 'engineering', roleSlug: 'chief-engineer', dateOfBirth: getFutureDate(5) },
-    { email: 'bob@aerospace.com', firstName: 'Bob', lastName: 'Williams', employeeCode: 'MFG-001', departmentSlug: 'manufacturing', roleSlug: 'shop-floor-supervisor', dateOfBirth: getFutureDate(12) },
-    { email: 'carol@aerospace.com', firstName: 'Carol', lastName: 'Davis', employeeCode: 'QA-001', departmentSlug: 'quality', roleSlug: 'qa-inspector', dateOfBirth: getFutureDate(20) },
-    { email: 'dave@aerospace.com', firstName: 'Dave', lastName: 'Brown', employeeCode: 'SC-001', departmentSlug: 'supply-chain', roleSlug: 'procurement-officer', dateOfBirth: getFutureDate(3) },
-    { email: 'eve@aerospace.com', firstName: 'Eve', lastName: 'Wilson', employeeCode: 'COM-001', departmentSlug: 'commercial', roleSlug: 'program-manager', dateOfBirth: getFutureDate(28) },
-  ]
+  const seedSampleUsers = !['false', '0', 'no'].includes(
+    String(process.env.SEED_SAMPLE_USERS ?? 'true').trim().toLowerCase()
+  )
+  const SAMPLE_USERS = seedSampleUsers
+    ? [
+        { email: 'alice@aerospace.com', firstName: 'Alice', lastName: 'Johnson', employeeCode: 'ENG-001', departmentSlug: 'engineering', roleSlug: 'chief-engineer', dateOfBirth: getFutureDate(5) },
+        { email: 'bob@aerospace.com', firstName: 'Bob', lastName: 'Williams', employeeCode: 'MFG-001', departmentSlug: 'manufacturing', roleSlug: 'shop-floor-supervisor', dateOfBirth: getFutureDate(12) },
+        { email: 'carol@aerospace.com', firstName: 'Carol', lastName: 'Davis', employeeCode: 'QA-001', departmentSlug: 'quality', roleSlug: 'qa-inspector', dateOfBirth: getFutureDate(20) },
+        { email: 'dave@aerospace.com', firstName: 'Dave', lastName: 'Brown', employeeCode: 'SC-001', departmentSlug: 'supply-chain', roleSlug: 'procurement-officer', dateOfBirth: getFutureDate(3) },
+        { email: 'eve@aerospace.com', firstName: 'Eve', lastName: 'Wilson', employeeCode: 'COM-001', departmentSlug: 'commercial', roleSlug: 'program-manager', dateOfBirth: getFutureDate(28) },
+      ]
+    : []
 
-  for (const u of SAMPLE_USERS) {
-    await User.findOrCreate({
-      where: { email: u.email },
-      defaults: {
-        email: u.email,
-        passwordHash: samplePassword,
-        firstName: u.firstName,
-        lastName: u.lastName,
-        employeeCode: u.employeeCode,
-        departmentId: deptMap[u.departmentSlug].id,
-        roleId: roleMap[u.roleSlug].id,
-        isActive: true,
-        isVerified: true,
-        mustChangePassword: true,
-        dateOfBirth: u.dateOfBirth,
-      },
-    })
+  if (seedSampleUsers) {
+    const samplePassword = await hashPassword('Temp@123456')
+    for (const u of SAMPLE_USERS) {
+      await User.findOrCreate({
+        where: { email: u.email },
+        defaults: {
+          email: u.email,
+          passwordHash: samplePassword,
+          firstName: u.firstName,
+          lastName: u.lastName,
+          employeeCode: u.employeeCode,
+          departmentId: deptMap[u.departmentSlug].id,
+          roleId: roleMap[u.roleSlug].id,
+          isActive: true,
+          isVerified: true,
+          mustChangePassword: true,
+          dateOfBirth: u.dateOfBirth,
+        },
+      })
+    }
   }
 
   console.log('Seed completed successfully!')
@@ -249,7 +260,7 @@ async function seed() {
   console.log(`  Roles: ${ROLES.length}`)
   console.log(`  Permissions: ${PERMISSIONS.length}`)
   console.log(`  Users: ${1 + SAMPLE_USERS.length}`)
-  console.log('  Super Admin: sanjay.m@jurysoft.com / OTP: 282828')
+  console.log(`  Super Admin: ${adminEmail}`)
   await seedPermissions()
 }
 

@@ -15,8 +15,14 @@ services=(
   "settings-service"
   "training-service"
   "notification-service"
-  "design-service"
 )
+
+DESIGN_ENABLED=$(node -e "const { features } = require('./packages/config/src'); process.stdout.write(features.designDevelopment === false ? 'false' : 'true')")
+if [ "$DESIGN_ENABLED" = "true" ]; then
+  services+=("design-service")
+else
+  echo "Skipping design-service (MODULE_DESIGN_DEVELOPMENT=false)"
+fi
 
 npx pm2 delete all 2>/dev/null
 sleep 2

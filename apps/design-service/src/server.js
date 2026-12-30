@@ -40,10 +40,12 @@ async function start() {
     await sequelize.sync({ alter: true })
     console.log('Database synced')
 
-    app.listen(config.port, () => {
+    const onListening = () => {
       console.log(`Design service running on port ${config.port}`)
       console.log(`Swagger docs: http://localhost:${config.port}/api-docs`)
-    })
+    }
+    if (process.env.BIND_HOST) app.listen(config.port, process.env.BIND_HOST, onListening)
+    else app.listen(config.port, onListening)
   } catch (error) {
     console.error('Failed to start server:', error)
     process.exit(1)

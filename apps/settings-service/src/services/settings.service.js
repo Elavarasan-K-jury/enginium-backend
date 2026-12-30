@@ -2,6 +2,22 @@ const { Op } = require('sequelize')
 const { SupplierScope, CustomerSegment, NameConfiguration, DocumentSeries, MachineType, Unit, Company, SkillMatrixField, sequelize } = require('../models')
 const { DOCUMENT_SERIES_CATALOG, DOCUMENT_SERIES_BY_KEY, formatDocumentSeries, cleanPart } = require('../utils/document-series-catalog')
 const { NotFoundError, ValidationError } = require('@aerospace/shared-utils')
+const { config } = require('../config')
+
+const HIDDEN_NAME_CONFIG_FLAGS = {
+  department_process_steps: 'productionDepartmentProcessSteps',
+  manpower_efficiency: 'productionManpowerEfficiency',
+  inspection_movement: 'qualityInspectionMovement',
+  tat_alerts: 'adminTatAlerts',
+  activity_logs: 'adminActivityLogs',
+  tat_reminders: 'settingsTatReminders',
+}
+
+function isHiddenNameConfiguration(key) {
+  const features = config.features || {}
+  const flag = HIDDEN_NAME_CONFIG_FLAGS[key]
+  return Boolean(flag && features[flag] === false)
+}
 
 function unitCodeWhere(code, excludeId) {
   const clauses = [sequelize.where(sequelize.fn('lower', sequelize.col('code')), String(code).trim().toLowerCase())]
@@ -323,11 +339,12 @@ class SettingsService {
       await NameConfiguration.bulkCreate(missing)
       rows = await NameConfiguration.findAll({ order: [['section', 'ASC'], ['key', 'ASC']] })
     }
-    return rows
+    return rows.filter((row) => !isHiddenNameConfiguration(row.key))
   }
 
   async updateNameConfigurations(configurations) {
     for (const { key, displayName } of configurations) {
+      if (isHiddenNameConfiguration(key)) continue
       await NameConfiguration.update({ displayName }, { where: { key } })
     }
     return this.findAllNameConfigurations()
@@ -335,6 +352,7 @@ class SettingsService {
 
   async resetNameConfigurations() {
     for (const def of this.DEFAULT_NAMES) {
+      if (isHiddenNameConfiguration(def.key)) continue
       const existing = await NameConfiguration.findOne({ where: { key: def.key } })
       if (existing) {
         await existing.update({ defaultName: def.defaultName, displayName: def.displayName })

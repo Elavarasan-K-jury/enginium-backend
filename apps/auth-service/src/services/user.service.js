@@ -6,6 +6,7 @@ const { Op } = require('sequelize')
 const { AppError, NotFoundError, hashPassword, redisDel, getRedisClient, decryptAssociations, emitEvent, revokeAllUserSessions, invalidateSessionVerdicts } = require('@aerospace/shared-utils')
 const { getChildrenOf } = require('../utils/permission-tree')
 const { generateTemporaryPassword } = require('../utils/tempPassword')
+const { isFeaturePermissionHidden, filterVisiblePermissions } = require('../utils/feature-permissions')
 
 async function invalidateUserPermsCache(userId) {
   if (userId) await redisDel(`perms:${userId}`)
@@ -376,7 +377,7 @@ class UserService {
       include: [{ association: 'permission', attributes: ['id', 'name', 'slug', 'module', 'feature', 'scope', 'parentId'], where: { isActive: true }, required: true }],
     })
 
-    return rolePermissions.map((rp) => rp.permission)
+    return filterVisiblePermissions(rolePermissions.map((rp) => rp.permission))
   }
 
   async updateUserPermissions(id, payload) {
@@ -408,6 +409,26 @@ class UserService {
         canEdit: pa.canEdit || false,
         canDelete: pa.canDelete || false,
       }))
+    }
+
+    const existing = await UserPermission.findAll({
+      where: { userId: id },
+      include: [{ association: 'permission', attributes: ['id', 'slug'] }],
+    })
+    const hiddenExisting = existing.filter((up) => up.permission && isFeaturePermissionHidden(up.permission.slug))
+    const seen = new Set(entries.map((e) => e.permissionId))
+    for (const up of hiddenExisting) {
+      if (!seen.has(up.permissionId)) {
+        entries.push({
+          userId: id,
+          permissionId: up.permissionId,
+          canCreate: up.canCreate,
+          canView: up.canView,
+          canEdit: up.canEdit,
+          canDelete: up.canDelete,
+        })
+        seen.add(up.permissionId)
+      }
     }
 
     await UserPermission.destroy({ where: { userId: id }, force: true })
@@ -478,7 +499,7 @@ class UserService {
 
     return {
       allAccess: roleHasAllAccess,
-      permissions: rows.map((p) => ({
+      permissions: filterVisiblePermissions(rows).map((p) => ({
         permissionId: p.id,
         slug: p.slug,
         name: p.name,

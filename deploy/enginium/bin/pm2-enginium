@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ENG_ROOT="${ENGINIUM_ROOT:-/root/Enginium}"
+export PM2_HOME="${ENGINIUM_PM2_HOME:-$ENG_ROOT/.pm2}"
+
+NODE_BIN="${ENGINIUM_NODE_BIN:-/root/.nvm/versions/node/v22.20.0/bin}"
+if [ -d "$NODE_BIN" ]; then
+  export PATH="$NODE_BIN:$PATH"
+fi
+
+if ! command -v pm2 >/dev/null 2>&1; then
+  echo "pm2 not found. Set ENGINIUM_NODE_BIN or install pm2 for Node 22." >&2
+  exit 1
+fi
+
+exec pm2 "$@"

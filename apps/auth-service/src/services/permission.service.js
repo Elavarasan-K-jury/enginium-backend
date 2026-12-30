@@ -3,6 +3,7 @@ const { Op } = require('sequelize')
 const { AppError, NotFoundError } = require('@aerospace/shared-utils')
 const { invalidateRolePermsCache } = require('./role.service')
 const { invalidatePermissionTree } = require('../utils/permission-tree')
+const { isFeaturePermissionHidden, filterVisiblePermissions } = require('../utils/feature-permissions')
 
 const CRUD_ACTIONS = ['VIEW', 'CREATE', 'EDIT', 'DELETE']
 
@@ -14,12 +15,13 @@ function actionWord(action) {
 
 class PermissionService {
   async findAll() {
-    return Permission.findAll({ order: [['module', 'ASC'], ['name', 'ASC']] })
+    const permissions = await Permission.findAll({ order: [['module', 'ASC'], ['name', 'ASC']] })
+    return filterVisiblePermissions(permissions)
   }
 
   async getModules() {
-    const rows = await Permission.findAll({ attributes: ['module'], raw: true })
-    return [...new Set(rows.map((r) => r.module))].sort()
+    const rows = await Permission.findAll({ attributes: ['module', 'slug'], raw: true })
+    return [...new Set(rows.filter((r) => !isFeaturePermissionHidden(r.slug)).map((r) => r.module))].sort()
   }
 
   async resolveHeadline(value) {
@@ -39,7 +41,7 @@ class PermissionService {
     curatedSlugs.add('ALL_ACCESS')
 
     const allPerms = await Permission.findAll({ order: [['module', 'ASC'], ['name', 'ASC']] })
-    const perms = allPerms.filter((p) => curatedSlugs.has(p.slug))
+    const perms = filterVisiblePermissions(allPerms).filter((p) => curatedSlugs.has(p.slug))
 
     const headlineById = new Map()
     const headlineByModule = new Map()

@@ -95,6 +95,14 @@ app.get('/api/v1/capabilities', (_req, res) => {
     success: true,
     data: {
       multiLevelOrg: config.features?.multiLevelOrg !== false,
+      designDevelopment: config.features?.designDevelopment !== false,
+      engineeringDrawings: config.features?.engineeringDrawings !== false,
+      productionDepartmentProcessSteps: config.features?.productionDepartmentProcessSteps !== false,
+      productionManpowerEfficiency: config.features?.productionManpowerEfficiency !== false,
+      qualityInspectionMovement: config.features?.qualityInspectionMovement !== false,
+      adminTatAlerts: config.features?.adminTatAlerts !== false,
+      adminActivityLogs: config.features?.adminActivityLogs !== false,
+      settingsTatReminders: config.features?.settingsTatReminders !== false,
     },
   })
 })
@@ -275,7 +283,7 @@ const proxyRoutes = [
       return '/api' + rest
     },
   },
-  {
+  ...(config.features?.designDevelopment !== false ? [{
     prefix: DESIGN_PREFIX,
     target: designServiceTarget,
     pathRewrite(path) {
@@ -283,7 +291,7 @@ const proxyRoutes = [
       if (rest === '/health') return '/api/health'
       return '/api' + rest
     },
-  },
+  }] : []),
   {
     // Support tickets: frontend → gateway → notification-service → MC (device auth)
     prefix: SUPPORT_PREFIX,
@@ -323,6 +331,38 @@ const proxyRoutes = [
     },
   },
 ]
+
+const DRAWINGS_PREFIX = `${ENGINEERING_PREFIX}/drawings`
+const DEPARTMENT_PROCESS_STEPS_PREFIX = `${PRODUCTION_PREFIX}/department-process-steps`
+const MANPOWER_EFFICIENCY_PREFIX = `${PRODUCTION_PREFIX}/manpower-efficiency`
+const INSPECTION_MOVEMENT_PREFIX = `${QUALITY_PREFIX}/inspection-movement`
+const TAT_PREFIX = `${NOTIFICATION_PREFIX}/tat`
+const ACTIVITY_LOGS_PREFIX = `${AUTH_PREFIX}/activity-logs`
+const hiddenModuleGuards = [
+  { prefix: DESIGN_PREFIX, enabled: () => config.features?.designDevelopment !== false },
+  { prefix: DRAWINGS_PREFIX, enabled: () => config.features?.engineeringDrawings !== false },
+  { prefix: DEPARTMENT_PROCESS_STEPS_PREFIX, enabled: () => config.features?.productionDepartmentProcessSteps !== false },
+  { prefix: MANPOWER_EFFICIENCY_PREFIX, enabled: () => config.features?.productionManpowerEfficiency !== false },
+  { prefix: INSPECTION_MOVEMENT_PREFIX, enabled: () => config.features?.qualityInspectionMovement !== false },
+  {
+    prefix: TAT_PREFIX,
+    enabled: () => config.features?.adminTatAlerts !== false || config.features?.settingsTatReminders !== false,
+  },
+  { prefix: ACTIVITY_LOGS_PREFIX, enabled: () => config.features?.adminActivityLogs !== false },
+]
+app.use((req, res, next) => {
+  for (const guard of hiddenModuleGuards) {
+    if (!guard.enabled() && pathStartsWith(guard.prefix)(req.path)) {
+      res.status(404).json({
+        success: false,
+        code: 'MODULE_DISABLED',
+        message: 'This module is not enabled for this installation.',
+      })
+      return
+    }
+  }
+  next()
+})
 
 for (const route of proxyRoutes) {
   app.use(
@@ -389,7 +429,9 @@ async function start() {
       { name: 'quality-service', port: config.qualityServicePort },
       { name: 'training-service', port: config.trainingServicePort },
       { name: 'notification-service', port: config.notificationServicePort },
-      { name: 'design-service', port: config.designServicePort },
+      ...(config.features?.designDevelopment !== false
+        ? [{ name: 'design-service', port: config.designServicePort }]
+        : []),
     ]
 
     const mergedSpec = await buildMergedSpec(swaggerServices, config.port)
@@ -401,8 +443,9 @@ async function start() {
 
     app.use(errorHandler)
 
-    app.listen(config.port, '0.0.0.0', () => {
-      console.log(`Gateway running on port ${config.port}`)
+    const bindHost = process.env.BIND_HOST || '0.0.0.0'
+    app.listen(config.port, bindHost, () => {
+      console.log(`Gateway running on port ${config.port} (${bindHost})`)
       console.log(`Combined Swagger docs: http://localhost:${config.port}/api-docs`)
       console.log(`Proxied services: ${proxyRoutes.map(r => `${r.prefix}→${r.target}`).join(', ')}`)
     })

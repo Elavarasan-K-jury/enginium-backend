@@ -1,12 +1,17 @@
 'use strict'
 
 const { runTatEvaluation } = require('./evaluator')
+const { config } = require('../config')
 
 let timer = null
 let running = false
 
+function isTatModuleEnabled() {
+  return config.features?.adminTatAlerts !== false || config.features?.settingsTatReminders !== false
+}
+
 async function tick(triggeredBy = 'scheduler') {
-  if (running) return
+  if (!isTatModuleEnabled() || running) return
   running = true
   try {
     const result = await runTatEvaluation({ triggeredBy })
@@ -24,6 +29,10 @@ async function tick(triggeredBy = 'scheduler') {
 }
 
 function startTatScheduler() {
+  if (!isTatModuleEnabled()) {
+    console.log('[TAT] Scheduler disabled: TAT modules are hidden')
+    return
+  }
   if (process.env.TAT_SCHEDULER_ENABLED === 'false') {
     console.log('[TAT] Scheduler disabled via TAT_SCHEDULER_ENABLED=false')
     return
