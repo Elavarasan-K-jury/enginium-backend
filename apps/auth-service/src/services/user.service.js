@@ -8,6 +8,8 @@ const { getChildrenOf } = require('../utils/permission-tree')
 const { generateTemporaryPassword } = require('../utils/tempPassword')
 const { isFeaturePermissionHidden, filterVisiblePermissions } = require('../utils/feature-permissions')
 
+const FRONTEND_URL = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '')
+
 async function sendTemporaryCredentialEmail(user, temporaryPassword, { reset = false } = {}) {
   const name = [user.firstName, user.lastName].filter(Boolean).join(' ').trim()
   const greeting = name ? `Hello ${name},` : 'Hello,'
@@ -19,6 +21,7 @@ async function sendTemporaryCredentialEmail(user, temporaryPassword, { reset = f
     eventKey: reset ? 'user_password_reset' : 'user_invite',
     subject: reset ? 'Your Enginium password has been reset' : 'Your Enginium account is ready',
     body: `${greeting}\n\n${intro}\n\nUsername (login email): ${user.email}\nTemporary password: ${temporaryPassword}\n\nSign in with this temporary password. You will be asked to change your password at first login.\n\nIf you were not expecting this, contact your administrator.`,
+    link: `${FRONTEND_URL}/login`,
     data: { userId: user.id },
   })
   if (!sent) console.warn(`[auth] Credential email failed for ${user.email}`)
@@ -244,11 +247,12 @@ class UserService {
 
     const result = await this.findById(user.id)
     emitEvent('auth.user.created', { userId: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName, roleId: user.roleId })
-    const inviteEmailSent = providedPassword ? false : await sendTemporaryCredentialEmail(user, temporaryPassword)
+    const inviteEmailSent = await sendTemporaryCredentialEmail(user, temporaryPassword)
     return {
       ...result,
       mustChangePassword: true,
-      ...(providedPassword ? {} : { temporaryPassword, inviteEmailSent }),
+      ...(providedPassword ? {} : { temporaryPassword }),
+      inviteEmailSent,
     }
   }
 
@@ -582,11 +586,12 @@ class UserService {
     }
 
     const result = await this.findById(id)
-    const inviteEmailSent = providedPassword ? false : await sendTemporaryCredentialEmail(user, temporaryPassword, { reset: true })
+    const inviteEmailSent = await sendTemporaryCredentialEmail(user, temporaryPassword, { reset: true })
     return {
       ...result,
       mustChangePassword: true,
-      ...(providedPassword ? {} : { temporaryPassword, inviteEmailSent }),
+      ...(providedPassword ? {} : { temporaryPassword }),
+      inviteEmailSent,
     }
   }
 

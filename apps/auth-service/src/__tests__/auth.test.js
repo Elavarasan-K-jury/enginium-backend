@@ -655,11 +655,45 @@ describe('Auth Service', () => {
       expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
         to: 'new@aerospace.com',
         eventKey: 'user_invite',
+        link: expect.stringMatching(/\/login$/),
         body: expect.stringContaining('Username (login email): new@aerospace.com'),
       }))
       expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
         body: expect.stringContaining('Temporary password: Generated-Temp-Pass!'),
       }))
+      expect(res.body.data.inviteEmailSent).toBe(true)
+    })
+
+    it('emails the invite with an admin-supplied temporary password', async () => {
+      const { hashPassword, notifyEmail } = require('@aerospace/shared-utils')
+      User.findOne.mockResolvedValue(null)
+      Role.findByPk.mockResolvedValue({ id: 'role-uuid', permissions: [] })
+      const created = {
+        id: 'new-user', email: 'new@aerospace.com', firstName: 'New', lastName: 'User',
+        employeeCode: null, level: null, departmentId: 'dept-uuid', roleId: 'role-uuid',
+        isActive: true, isVerified: false, dateOfBirth: null, avatarUrl: null, aboutMe: null,
+        lastLoginAt: null, ipRestrictionEnabled: false, whatsappSupportVisible: false,
+        mustChangePassword: true,
+        createdAt: new Date(), updatedAt: new Date(),
+        update: jest.fn().mockResolvedValue(true),
+        toJSON: function () { return this },
+      }
+      User.create.mockResolvedValue(created)
+      User.findByPk.mockResolvedValue(created)
+
+      const res = await request(app)
+        .post('/api/users')
+        .send({ email: 'new@aerospace.com', firstName: 'New', lastName: 'User', departmentId: 'dept-uuid', roleId: 'role-uuid', plantIds: ['plant-uuid'], primaryPlantId: 'plant-uuid', password: 'Admin-Temp-Pass!' })
+
+      expect(res.status).toBe(201)
+      expect(hashPassword).toHaveBeenCalledWith('Admin-Temp-Pass!')
+      expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
+        to: 'new@aerospace.com',
+        eventKey: 'user_invite',
+        link: expect.stringMatching(/\/login$/),
+        body: expect.stringContaining('Temporary password: Admin-Temp-Pass!'),
+      }))
+      expect(res.body.data.temporaryPassword).toBeUndefined()
       expect(res.body.data.inviteEmailSent).toBe(true)
     })
   })
@@ -697,7 +731,17 @@ describe('Auth Service', () => {
       expect(transaction.commit).toHaveBeenCalled()
       expect(invalidateSessionVerdicts).toHaveBeenCalledWith(['session-1', 'session-2'])
       const { notifyEmail } = require('@aerospace/shared-utils')
-      expect(notifyEmail).not.toHaveBeenCalled()
+      expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
+        to: 'test@aerospace.com',
+        eventKey: 'user_password_reset',
+        link: expect.stringMatching(/\/login$/),
+        body: expect.stringContaining('Your Enginium password has been reset.'),
+      }))
+      expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
+        body: expect.stringContaining('Temporary password: NewPass@123'),
+      }))
+      expect(res.body.data.temporaryPassword).toBeUndefined()
+      expect(res.body.data.inviteEmailSent).toBe(true)
     })
 
     it('returns a one-time generated temporary password when none is supplied', async () => {
@@ -719,6 +763,7 @@ describe('Auth Service', () => {
       expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
         to: 'test@aerospace.com',
         eventKey: 'user_password_reset',
+        link: expect.stringMatching(/\/login$/),
         body: expect.stringContaining('Temporary password: Generated-Temp-Pass!'),
       }))
       expect(res.body.data.inviteEmailSent).toBe(true)
