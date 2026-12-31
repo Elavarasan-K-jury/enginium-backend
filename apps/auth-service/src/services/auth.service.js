@@ -2,7 +2,7 @@ const {
   hashPassword, verifyPassword, needsPasswordRehash, signToken, verifyToken, AppError, NotFoundError,
   redisSet, redisGet, redisDel,
   startExclusiveSession, isRefreshTokenActive, touchSessionAfterRefresh, revokeSession,
-  revokeAllUserSessions, invalidateSessionVerdicts, decryptAssociations,
+  revokeAllUserSessions, invalidateSessionVerdicts, decryptAssociations, notifyEmail,
 } = require('@aerospace/shared-utils')
 const { config } = require('../config')
 const { User, RolePermission, Permission, LoginLog, UserPermission, Plant, sequelize } = require('../models')
@@ -16,6 +16,7 @@ const { activityLogService } = require('./activityLog.service')
 const { createPasswordChangeToken, consumePasswordChangeToken } = require('../utils/passwordChangeToken')
 const { plantAssignmentService, plantAccessPayload } = require('./plantAssignment.service')
 const { plantService } = require('./plant.service')
+const { generateOtp } = require('../utils/otp')
 
 const OTP_TTL_SECONDS = 300
 const PERMS_CACHE_TTL_SECONDS = 300
@@ -467,9 +468,19 @@ class AuthService {
     // Never reveal whether the address exists or is active.
     if (!user || !user.isActive) return true
 
-    const otp = '282828'
+    const otp = generateOtp(config.nodeEnv)
     await redisSet(`otp:${email}`, otp, OTP_TTL_SECONDS)
-    console.log(`[OTP] ${email} -> ${otp} (valid ${OTP_TTL_SECONDS}s)`)
+    if (config.nodeEnv !== 'production') {
+      console.log(`[OTP] ${email} -> ${otp} (valid ${OTP_TTL_SECONDS}s)`)
+    }
+    const sent = await notifyEmail({
+      to: user.email,
+      eventKey: 'auth_otp',
+      subject: 'Your Enginium verification code',
+      body: `Your Enginium verification code is: ${otp}\n\nThis code is valid for ${Math.round(OTP_TTL_SECONDS / 60)} minutes. If you did not request it, you can ignore this email.`,
+      data: { purpose: 'login' },
+    })
+    if (!sent) console.warn(`[OTP] Email delivery failed for ${email}`)
     return true
   }
 

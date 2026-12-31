@@ -11,6 +11,7 @@ const { startConsumer } = require('./services/kafkaConsumer')
 const { preferenceDefaults } = require('./events/catalog')
 const { seedDefaultRules } = require('./tat/seed')
 const { startTatScheduler } = require('./tat/scheduler')
+const { seedEmailConfigFromEnv } = require('./utils/seedEmailConfig')
 
 setInternalApiKey(config.internalApiKey)
 configurePermissionMiddleware(config.jwt.secret, process.env.AUTH_SERVICE_URL || 'http://localhost:4001')
@@ -48,6 +49,9 @@ async function start() {
 
     await sequelize.sync({ alter: true })
     console.log('Database synced')
+
+    const seededSmtp = await seedEmailConfigFromEnv()
+    if (seededSmtp) console.log(`SMTP configuration seeded from env: ${seededSmtp.smtpHost}:${seededSmtp.smtpPort}`)
 
     await seedDefaults()
     console.log('Default notification preferences seeded')

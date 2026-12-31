@@ -17,6 +17,7 @@ router.get('/', requireAuth, inapp.list)
 /* ─── Internal service-to-service dispatch ─── */
 router.post('/internal/notifications/dispatch', requireInternal, inapp.dispatch)
 router.post('/internal/events', requireInternal, ctrl.dispatchInternalEvent)
+router.post('/internal/email', requireInternal, ctrl.sendInternalEmail)
 
 /* ─── TAT reminders ─── */
 router.use('/tat', require('./tat.routes'))

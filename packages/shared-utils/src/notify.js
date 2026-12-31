@@ -5,7 +5,7 @@ const { getInternalApiConfig } = require('./internalApiClient')
 
 function notificationServiceUrl() {
   if (process.env.NOTIFICATION_SERVICE_URL) return process.env.NOTIFICATION_SERVICE_URL.replace(/\/+$/, '')
-  return `http://localhost:${process.env.NOTIFICATION_SERVICE_PORT || 4012}`
+  return `http://127.0.0.1:${process.env.NOTIFICATION_SERVICE_PORT || 4012}`
 }
 
 /**
@@ -51,4 +51,17 @@ async function notifyEvent(topic, event) {
   }
 }
 
-module.exports = { notifyInApp, notifyEvent }
+async function notifyEmail(payload) {
+  try {
+    const response = await axios.post(`${notificationServiceUrl()}/api/internal/email`, payload, {
+      headers: getInternalApiConfig(),
+      timeout: 15000,
+    })
+    return Boolean(response.data?.data?.sent)
+  } catch (err) {
+    console.warn('[notify] email dispatch failed:', err.message)
+    return false
+  }
+}
+
+module.exports = { notifyInApp, notifyEvent, notifyEmail }

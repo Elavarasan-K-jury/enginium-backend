@@ -16,6 +16,7 @@ const mockUser = {
 jest.mock('../middleware', () => ({
   authenticate: (req, res, next) => { req.user = mockUser; next() },
   requirePermission: () => (req, res, next) => next(),
+  requireAnyPermission: () => (req, res, next) => next(),
   requireMultiLevelOrg: (_req, _res, next) => next(),
   cacheMiddleware: () => (req, res, next) => next(),
   invalidateCache: () => (req, res, next) => next(),
@@ -25,6 +26,7 @@ jest.mock('../middleware', () => ({
   redisSet: jest.fn().mockResolvedValue('OK'),
   decryptAssociations: jest.fn(),
   emitEvent: jest.fn().mockResolvedValue(),
+  notifyEmail: jest.fn().mockResolvedValue(true),
   verifyJwt: jest.fn().mockReturnValue({ id: 'user-uuid' }),
   verifyRefreshToken: jest.fn().mockReturnValue({ id: 'user-uuid' }),
   generateOtp: jest.fn().mockReturnValue('123456'),
@@ -65,7 +67,7 @@ jest.mock('../models', () => ({
     findAll: jest.fn(), update: jest.fn(),
   },
   Plant: {
-    create: jest.fn(), findByPk: jest.fn(), findOne: jest.fn(),
+    create: jest.fn(), findByPk: jest.fn(), findOne: jest.fn(), findOrCreate: jest.fn(),
     findAll: jest.fn().mockResolvedValue([]), update: jest.fn(), count: jest.fn(),
   },
   UserPlantAssignment: {
@@ -92,6 +94,7 @@ jest.mock('@aerospace/shared-utils', () => {
   signRefreshToken: jest.fn().mockReturnValue('mock-refresh-token'),
   verifyToken: jest.fn().mockReturnValue({ id: 'user-uuid', email: 'test@aerospace.com', roleSlug: 'system-admin', permissions: [] }),
   requirePermission: () => (req, res, next) => next(),
+  requireAnyPermission: () => (req, res, next) => next(),
   cacheMiddleware: () => (req, res, next) => next(),
   invalidateCache: () => (req, res, next) => next(),
   getRedisClient: () => ({ scan: jest.fn().mockResolvedValue(['0', []]), del: jest.fn().mockResolvedValue(0), get: jest.fn(), set: jest.fn() }),
@@ -109,6 +112,7 @@ jest.mock('@aerospace/shared-utils', () => {
   hashSessionToken: jest.fn().mockReturnValue('hash'),
   decryptAssociations: jest.fn(),
   emitEvent: jest.fn().mockResolvedValue(),
+  notifyEmail: jest.fn().mockResolvedValue(true),
   verifyJwt: jest.fn().mockReturnValue({ id: 'user-uuid' }),
   verifyRefreshToken: jest.fn().mockReturnValue({ id: 'user-uuid' }),
   generateOtp: jest.fn().mockReturnValue('123456'),
@@ -172,6 +176,7 @@ describe('Auth Service', () => {
     models.RolePermission.findAll.mockResolvedValue([])
     models.UserPermission.findAll.mockResolvedValue([])
     models.Plant.findAll.mockResolvedValue([{ id: 'plant-uuid', name: 'Main Plant', code: 'MAIN', isActive: true, isHeadquarters: true }])
+    models.Plant.findOrCreate.mockResolvedValue([{ id: 'plant-uuid', name: 'Main Plant', code: 'MAIN', isActive: true, isHeadquarters: true, update: jest.fn().mockResolvedValue() }, true])
     models.UserPlantAssignment.findAll.mockResolvedValue([])
     const { hashPassword, verifyPassword, needsPasswordRehash, revokeAllUserSessions, invalidateSessionVerdicts } = require('@aerospace/shared-utils')
     hashPassword.mockResolvedValue(ARGON2_HASH)
@@ -646,6 +651,16 @@ describe('Auth Service', () => {
         mustChangePassword: true,
       }))
       expect(res.body.data.temporaryPassword).toBe('Generated-Temp-Pass!')
+      const { notifyEmail } = require('@aerospace/shared-utils')
+      expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
+        to: 'new@aerospace.com',
+        eventKey: 'user_invite',
+        body: expect.stringContaining('Username (login email): new@aerospace.com'),
+      }))
+      expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
+        body: expect.stringContaining('Temporary password: Generated-Temp-Pass!'),
+      }))
+      expect(res.body.data.inviteEmailSent).toBe(true)
     })
   })
 
@@ -681,6 +696,8 @@ describe('Auth Service', () => {
       )
       expect(transaction.commit).toHaveBeenCalled()
       expect(invalidateSessionVerdicts).toHaveBeenCalledWith(['session-1', 'session-2'])
+      const { notifyEmail } = require('@aerospace/shared-utils')
+      expect(notifyEmail).not.toHaveBeenCalled()
     })
 
     it('returns a one-time generated temporary password when none is supplied', async () => {
@@ -698,6 +715,13 @@ describe('Auth Service', () => {
       expect(generateTemporaryPassword).toHaveBeenCalled()
       expect(hashPassword).toHaveBeenCalledWith('Generated-Temp-Pass!')
       expect(res.body.data.temporaryPassword).toBe('Generated-Temp-Pass!')
+      const { notifyEmail } = require('@aerospace/shared-utils')
+      expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
+        to: 'test@aerospace.com',
+        eventKey: 'user_password_reset',
+        body: expect.stringContaining('Temporary password: Generated-Temp-Pass!'),
+      }))
+      expect(res.body.data.inviteEmailSent).toBe(true)
     })
 
     it('rolls back both the hash update and session revocation when revocation fails', async () => {
@@ -740,11 +764,18 @@ describe('Auth Service', () => {
 
   describe('POST /api/auth/otp-send', () => {
     it('should send OTP', async () => {
-      User.findOne.mockResolvedValue({ id: 'user-uuid', isActive: true })
+      const { redisSet, notifyEmail } = require('@aerospace/shared-utils')
+      User.findOne.mockResolvedValue({ id: 'user-uuid', email: 'test@aerospace.com', isActive: true })
       const res = await request(app)
         .post('/api/auth/otp-send')
         .send({ email: 'test@aerospace.com' })
       expect(res.status).toBe(200)
+      expect(redisSet).toHaveBeenCalledWith('otp:test@aerospace.com', '282828', 300)
+      expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
+        to: 'test@aerospace.com',
+        eventKey: 'auth_otp',
+        body: expect.stringContaining('282828'),
+      }))
     })
 
     it('returns a generic success for unknown accounts', async () => {

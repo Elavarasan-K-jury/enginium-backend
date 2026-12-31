@@ -183,6 +183,31 @@ exports.sendTestEmail = async (req, res, next) => {
   }
 }
 
+exports.sendInternalEmail = async (req, res, next) => {
+  try {
+    const { to, subject, body, eventKey, data, link } = req.body || {}
+    const recipients = normalizeEmails(to)
+    if (!recipients.length) throw new AppError(400, 'Recipient email required')
+    const finalSubject = String(subject || '').trim()
+    const finalBody = String(body || '').trim()
+    if (!finalSubject) throw new AppError(400, 'Email subject is required')
+    if (!finalBody) throw new AppError(400, 'Email body is required')
+
+    const result = await sendLoggedDirectEmail({
+      eventKey: String(eventKey || 'internal_email').trim() || 'internal_email',
+      source: 'internal',
+      to: recipients,
+      subject: finalSubject,
+      html: renderMessageHtml({ title: finalSubject, body: finalBody, link }),
+      body: null,
+      data: data && typeof data === 'object' ? data : {},
+      link: link || null,
+    })
+    if (!result.sent) throw new AppError(502, result.error || 'Email send failed')
+    res.json({ success: true, data: { sent: true, messageId: result.messageId, logId: result.log?.id } })
+  } catch (err) { next(err) }
+}
+
 exports.dispatchInternalEvent = async (req, res, next) => {
   try {
     const { topic, event } = req.body || {}

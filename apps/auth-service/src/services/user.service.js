@@ -3,10 +3,27 @@ const { plantAssignmentService, plantAccessPayload, serializeAssignment } = requ
 const { plantService } = require('./plant.service')
 const { config } = require('../config')
 const { Op } = require('sequelize')
-const { AppError, NotFoundError, hashPassword, redisDel, getRedisClient, decryptAssociations, emitEvent, revokeAllUserSessions, invalidateSessionVerdicts } = require('@aerospace/shared-utils')
+const { AppError, NotFoundError, hashPassword, redisDel, getRedisClient, decryptAssociations, emitEvent, revokeAllUserSessions, invalidateSessionVerdicts, notifyEmail } = require('@aerospace/shared-utils')
 const { getChildrenOf } = require('../utils/permission-tree')
 const { generateTemporaryPassword } = require('../utils/tempPassword')
 const { isFeaturePermissionHidden, filterVisiblePermissions } = require('../utils/feature-permissions')
+
+async function sendTemporaryCredentialEmail(user, temporaryPassword, { reset = false } = {}) {
+  const name = [user.firstName, user.lastName].filter(Boolean).join(' ').trim()
+  const greeting = name ? `Hello ${name},` : 'Hello,'
+  const intro = reset
+    ? 'Your Enginium password has been reset.'
+    : 'Your Enginium account has been created.'
+  const sent = await notifyEmail({
+    to: user.email,
+    eventKey: reset ? 'user_password_reset' : 'user_invite',
+    subject: reset ? 'Your Enginium password has been reset' : 'Your Enginium account is ready',
+    body: `${greeting}\n\n${intro}\n\nUsername (login email): ${user.email}\nTemporary password: ${temporaryPassword}\n\nSign in with this temporary password. You will be asked to change your password at first login.\n\nIf you were not expecting this, contact your administrator.`,
+    data: { userId: user.id },
+  })
+  if (!sent) console.warn(`[auth] Credential email failed for ${user.email}`)
+  return sent
+}
 
 async function invalidateUserPermsCache(userId) {
   if (userId) await redisDel(`perms:${userId}`)
@@ -227,10 +244,11 @@ class UserService {
 
     const result = await this.findById(user.id)
     emitEvent('auth.user.created', { userId: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName, roleId: user.roleId })
+    const inviteEmailSent = providedPassword ? false : await sendTemporaryCredentialEmail(user, temporaryPassword)
     return {
       ...result,
       mustChangePassword: true,
-      ...(providedPassword ? {} : { temporaryPassword }),
+      ...(providedPassword ? {} : { temporaryPassword, inviteEmailSent }),
     }
   }
 
@@ -564,10 +582,11 @@ class UserService {
     }
 
     const result = await this.findById(id)
+    const inviteEmailSent = providedPassword ? false : await sendTemporaryCredentialEmail(user, temporaryPassword, { reset: true })
     return {
       ...result,
       mustChangePassword: true,
-      ...(providedPassword ? {} : { temporaryPassword }),
+      ...(providedPassword ? {} : { temporaryPassword, inviteEmailSent }),
     }
   }
 
