@@ -102,6 +102,27 @@ function designEventDefinitions() {
   })
 }
 
+const DIRECT_EMAIL_EVENTS = [
+  {
+    eventKey: 'auth_otp',
+    label: 'Login OTP',
+    category: 'Auth',
+    description: 'One-time password emails for login verification',
+  },
+  {
+    eventKey: 'user_invite',
+    label: 'User Invitation',
+    category: 'Auth',
+    description: 'Invitation emails containing temporary login credentials',
+  },
+  {
+    eventKey: 'user_password_reset',
+    label: 'Password Reset',
+    category: 'Auth',
+    description: 'Password reset emails containing a new temporary password',
+  },
+]
+
 const HIGH_SIGNAL_EVENTS = [
   {
     eventKey: 'user_created',
@@ -390,7 +411,7 @@ function isHighSignal(eventKey) {
 }
 
 function preferenceDefaults() {
-  return HIGH_SIGNAL_EVENTS.map((event) => ({
+  return [...HIGH_SIGNAL_EVENTS, ...DIRECT_EMAIL_EVENTS].map((event) => ({
     eventKey: event.eventKey,
     label: event.label,
     category: event.category,
@@ -431,6 +452,7 @@ function buildPayloadFromEventKey(eventKey, data = {}) {
 
 module.exports = {
   HIGH_SIGNAL_EVENTS,
+  DIRECT_EMAIL_EVENTS,
   NOTIFICATION_TOPICS: [...byTopic.keys()],
   getDefinitionByKey,
   getDefinitionByTopic,

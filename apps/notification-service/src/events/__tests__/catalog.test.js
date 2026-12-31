@@ -2,6 +2,7 @@
 
 const {
   HIGH_SIGNAL_EVENTS,
+  DIRECT_EMAIL_EVENTS,
   NOTIFICATION_TOPICS,
   preferenceDefaults,
   buildFromTopic,
@@ -75,10 +76,18 @@ describe('notification event catalog', () => {
     expect(workflowKeys).toHaveLength(12)
   })
 
-  test('preference defaults cover exactly the high-signal keys', () => {
+  test('preference defaults cover exactly the high-signal and direct email keys', () => {
     const defaults = preferenceDefaults()
     expect(defaults.map((pref) => pref.eventKey).sort()).toEqual(
-      HIGH_SIGNAL_EVENTS.map((event) => event.eventKey).sort()
+      [...HIGH_SIGNAL_EVENTS, ...DIRECT_EMAIL_EVENTS].map((event) => event.eventKey).sort()
     )
+  })
+
+  test('direct email keys include OTP, invite, and password reset events', () => {
+    expect(DIRECT_EMAIL_EVENTS.map((event) => event.eventKey).sort()).toEqual([
+      'auth_otp',
+      'user_invite',
+      'user_password_reset',
+    ])
   })
 })
