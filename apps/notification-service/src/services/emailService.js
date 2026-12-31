@@ -81,10 +81,11 @@ function escapeHtml(value) {
     .replace(/'/g, '&#039;')
 }
 
-function renderMessageHtml({ title, body, link }) {
+function renderMessageHtml({ title, body, link, linkLabel = 'Open record' }) {
   const safeTitle = escapeHtml(title)
   const safeBody = escapeHtml(body || '').replace(/\n/g, '<br />')
   const safeLink = link ? escapeHtml(link) : null
+  const safeLinkLabel = escapeHtml(linkLabel || 'Open record')
   return `<div style="font-family:Arial,sans-serif;color:#1f2937;max-width:640px;margin:0 auto">
     <div style="background:#1B2A4A;padding:20px;text-align:center">
       <h1 style="color:#D4AF37;margin:0;font-size:20px">ERP</h1>
@@ -92,7 +93,7 @@ function renderMessageHtml({ title, body, link }) {
     <div style="padding:20px;background:#f9f9f9">
       <h2 style="color:#1B2A4A;margin:0 0 12px;font-size:18px">${safeTitle}</h2>
       <p style="margin:0 0 20px;line-height:1.5">${safeBody}</p>
-      ${safeLink ? `<p style="margin:0 0 20px"><a href="${safeLink}" style="background:#0f766e;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">Open record</a></p>` : ''}
+      ${safeLink ? `<p style="margin:0 0 20px"><a href="${safeLink}" style="background:#0f766e;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none">${safeLinkLabel}</a></p>` : ''}
     </div>
     <div style="padding:10px;text-align:center;color:#999;font-size:12px">
       This is an automated notification from ERP.

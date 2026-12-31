@@ -22,6 +22,7 @@ async function sendTemporaryCredentialEmail(user, temporaryPassword, { reset = f
     subject: reset ? 'Your Enginium password has been reset' : 'Your Enginium account is ready',
     body: `${greeting}\n\n${intro}\n\nUsername (login email): ${user.email}\nTemporary password: ${temporaryPassword}\n\nSign in with this temporary password. You will be asked to change your password at first login.\n\nIf you were not expecting this, contact your administrator.`,
     link: `${FRONTEND_URL}/login`,
+    linkLabel: 'Sign in to Enginium',
     data: { userId: user.id },
   })
   if (!sent) console.warn(`[auth] Credential email failed for ${user.email}`)

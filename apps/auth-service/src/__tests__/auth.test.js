@@ -656,6 +656,7 @@ describe('Auth Service', () => {
         to: 'new@aerospace.com',
         eventKey: 'user_invite',
         link: expect.stringMatching(/\/login$/),
+        linkLabel: 'Sign in to Enginium',
         body: expect.stringContaining('Username (login email): new@aerospace.com'),
       }))
       expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
@@ -691,6 +692,7 @@ describe('Auth Service', () => {
         to: 'new@aerospace.com',
         eventKey: 'user_invite',
         link: expect.stringMatching(/\/login$/),
+        linkLabel: 'Sign in to Enginium',
         body: expect.stringContaining('Temporary password: Admin-Temp-Pass!'),
       }))
       expect(res.body.data.temporaryPassword).toBeUndefined()
@@ -735,6 +737,7 @@ describe('Auth Service', () => {
         to: 'test@aerospace.com',
         eventKey: 'user_password_reset',
         link: expect.stringMatching(/\/login$/),
+        linkLabel: 'Sign in to Enginium',
         body: expect.stringContaining('Your Enginium password has been reset.'),
       }))
       expect(notifyEmail).toHaveBeenCalledWith(expect.objectContaining({
@@ -764,6 +767,7 @@ describe('Auth Service', () => {
         to: 'test@aerospace.com',
         eventKey: 'user_password_reset',
         link: expect.stringMatching(/\/login$/),
+        linkLabel: 'Sign in to Enginium',
         body: expect.stringContaining('Temporary password: Generated-Temp-Pass!'),
       }))
       expect(res.body.data.inviteEmailSent).toBe(true)

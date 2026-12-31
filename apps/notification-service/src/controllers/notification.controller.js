@@ -185,7 +185,7 @@ exports.sendTestEmail = async (req, res, next) => {
 
 exports.sendInternalEmail = async (req, res, next) => {
   try {
-    const { to, subject, body, eventKey, data, link } = req.body || {}
+    const { to, subject, body, eventKey, data, link, linkLabel } = req.body || {}
     const recipients = normalizeEmails(to)
     if (!recipients.length) throw new AppError(400, 'Recipient email required')
     const finalSubject = String(subject || '').trim()
@@ -198,7 +198,7 @@ exports.sendInternalEmail = async (req, res, next) => {
       source: 'internal',
       to: recipients,
       subject: finalSubject,
-      html: renderMessageHtml({ title: finalSubject, body: finalBody, link }),
+      html: renderMessageHtml({ title: finalSubject, body: finalBody, link, linkLabel }),
       body: null,
       data: data && typeof data === 'object' ? data : {},
       link: link || null,
