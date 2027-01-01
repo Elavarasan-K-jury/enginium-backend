@@ -61,6 +61,11 @@ class UserService {
         { employeeCode: { [Op.iLike]: `%${query.search}%` } },
       ]
     }
+    if (config.hiddenUserEmails?.length) {
+      where[Op.and] = config.hiddenUserEmails.map((email) => ({
+        email: { [Op.notILike]: email },
+      }))
+    }
 
     const page = parseInt(query.page, 10) || 1
     const limit = parseInt(query.limit, 10) || 20

@@ -141,6 +141,11 @@ const supportConfig = {
   whatsappNumber: (process.env.SUPPORT_WHATSAPP_NUMBER || '').trim() || null,
 }
 
+const hiddenUserEmails = String(process.env.HIDDEN_USER_EMAILS ?? 'bd@drishtam.com')
+  .split(',')
+  .map((email) => email.trim().toLowerCase())
+  .filter(Boolean)
+
 const authServiceConfig = {
   port: parseInt(process.env.AUTH_SERVICE_PORT || '4001', 10),
   nodeEnv,
@@ -149,6 +154,7 @@ const authServiceConfig = {
   kafka: kafkaConfig,
   redis: redisConfig,
   internalApiKey,
+  hiddenUserEmails,
 }
 
 const fileServiceConfig = {

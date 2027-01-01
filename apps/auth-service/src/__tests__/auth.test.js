@@ -937,6 +937,25 @@ describe('Auth Service', () => {
       expect(res.status).toBe(200)
       expect(res.body.success).toBe(true)
     })
+
+    it('hides configured hidden users from the list', async () => {
+      const { Op } = require('sequelize')
+      const { config } = require('../config')
+      const original = config.hiddenUserEmails
+      config.hiddenUserEmails = ['bd@drishtam.com']
+      try {
+        User.findAndCountAll.mockResolvedValue({ rows: [], count: 0 })
+        const res = await request(app).get('/api/users?page=1&limit=20&search=bd')
+        expect(res.status).toBe(200)
+        expect(User.findAndCountAll).toHaveBeenCalledWith(expect.objectContaining({
+          where: expect.objectContaining({
+            [Op.and]: [{ email: { [Op.notILike]: 'bd@drishtam.com' } }],
+          }),
+        }))
+      } finally {
+        config.hiddenUserEmails = original
+      }
+    })
   })
 
   describe('GET /api/admin/storage-config', () => {
